@@ -1,7 +1,8 @@
-"""S01 回归，在全新批次中验证原字段、重启和原件隔离。"""
+"""S01 回归，在全新批次中验证原字段、重启和原件隔离。PYTEST_DONT_REWRITE"""
 import json
 import multiprocessing
 import os
+import secrets
 import subprocess
 import sys
 from datetime import date
@@ -35,7 +36,7 @@ def test_legacy_sample():
     assert [r["decision"] for r in detail.approval_records] == ["approve", "pay"]
 
 
-def check_batch(directory: Path, stage: str):
+def check_batch(directory: Path, stage: str, password: str):
     """在独立进程中启动真实 lifespan，核对本批历史单与目标单。"""
     configure_demo(directory)
     from fastapi.testclient import TestClient
@@ -47,6 +48,8 @@ def check_batch(directory: Path, stage: str):
     files = [(t["file"], (directory / "tickets" / t["file"]).read_bytes()) for t in tickets]
     history_id = manifest["history_request_id"]
     with TestClient(app) as client:
+        # 作用：每个独立进程真实登录，客户端自动携带 Cookie，写入另附本会话令牌。
+        info = client.post("/api/auth/login", json={"username": "1001", "password": password}).raise_for_status().json()
         # 业务：启动时只能有本批申请，历史直报和未批准的目标单都不能占用预算。
         advance, = client.get("/api/advances").raise_for_status().json()
         assert advance["app_id"] == manifest["app_id"] and directory.name in advance["purpose"]
@@ -77,6 +80,7 @@ def check_batch(directory: Path, stage: str):
             # 业务：仅验证批显式关联申请，四票一次提交，保留另一批未提交。
             result = client.post(
                 "/api/reimburse", files=[("files", file) for file in files],
+                headers={"X-CSRF-Token": info["csrf_token"]},
                 data={"employee_id": "1001", "mode": "advance", "app_id": advance["app_id"]},
             ).raise_for_status().json()
             request_id = result["request_id"]
@@ -113,12 +117,13 @@ def check_batch(directory: Path, stage: str):
 def test_batch_isolation_and_restart():
     """同名拒绝覆盖，切换后重启能恢复正确批次的图和四票详情。"""
     prefix = f"qa-{uuid4().hex[:10]}"
+    password = secrets.token_urlsafe(24)
     directories = []
     # 业务：验证批次名中恰含模拟验真的失败标记时，四票仍按票池真实占用判重。
     for suffix in ("INVALID-verify", "ready"):
         name = f"{prefix}-{suffix}"
-        command = [sys.executable, "-m", "scripts.seed_demo", "--batch", name]
-        subprocess.run(command, cwd=ROOT, check=True)
+        command = [sys.executable, "-m", "scripts.seed_demo", "--batch", name, "--with-accounts"]
+        subprocess.run(command, cwd=ROOT, check=True, input=password.encode())
         directory = BATCHES / f"{date.today():%Y%m%d}-{name}"
         directories.append(directory)
         assert (directory / "checkpoints.sqlite").is_file()
@@ -134,7 +139,7 @@ def test_batch_isolation_and_restart():
     # 作用：每次使用全新的解释器，防止导入缓存或内存状态代替真正的重启。
     ctx = multiprocessing.get_context("spawn")
     for directory, stage in [(verify, "submit"), (ready, "ready"), (verify, "resume"), (ready, "ready")]:
-        process = ctx.Process(target=check_batch, args=(directory, stage))
+        process = ctx.Process(target=check_batch, args=(directory, stage, password))
         process.start()
         process.join()
         assert process.exitcode == 0, (directory, stage)

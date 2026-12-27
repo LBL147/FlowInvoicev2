@@ -78,8 +78,7 @@ ALLOWED_UPLOAD_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".pdf", "
 # 业务：防 data/uploads 无限增长；启动时 sweep（FLOWINVOICE_UPLOAD_RETENTION_DAYS 可调）
 UPLOAD_RETENTION_DAYS = int(os.environ.get("FLOWINVOICE_UPLOAD_RETENTION_DAYS", "7"))
 
-# 作用：演示员工号（Demo 不接登录，固定申报人）
-# 业务：真实系统由登录态注入；此处简化便于跑通闭环
+# 业务：仅用于初始化演示样本，业务请求的申报人来自登录会话。
 DEMO_EMPLOYEE_ID = "1001"
 
 # ===== 对象存储 MinIO（app/adapters/object_storage.py，docs/06 Phase 2） =====

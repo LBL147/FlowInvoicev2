@@ -5,7 +5,6 @@ import {
   Card,
   Collapse,
   Descriptions,
-  Divider,
   List,
   Steps,
   Table,
@@ -13,14 +12,17 @@ import {
   Timeline,
 } from "antd";
 import type { RequestDetail } from "../api/types";
+import { useRole } from "../context/RoleContext";
 import { originalUrl } from "../api/client";
+import { Money, remainingAmount } from "./Money";
 import { StatusTag, StepText } from "./StatusTag";
 
 const CHAIN_STEPS = ["提交报销", "审核人复核", "领导决策", "批准/打款"];
 
 /** #93 原件查看链接：object_key 存在才渲染（不存在=老数据无对象存储副本，不展示） */
 function OriginalLink({ detail, objectKey }: { detail: RequestDetail; objectKey?: string }) {
-  if (!objectKey) return null;
+  const { can } = useRole();
+  if (!objectKey || !can("originals.read")) return null;
   return (
     <a
       href={originalUrl(detail.request_id, objectKey)}
@@ -47,12 +49,12 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
   const total = detail.total_amount ?? null;
 
   return (
-    <div>
+    <div className="request-detail">
       {/* 单据头：单号 + 状态 + 当前步骤 */}
       <div style={{ marginBottom: 12 }}>
         <span style={{ fontWeight: 600, fontSize: 16 }}>{detail.request_id}</span>{" "}
         <StatusTag status={detail.status} />
-        <span style={{ color: "#888", marginLeft: 8 }}>
+        <span className="current-step">
           当前：<StepText step={detail.current_step} />
         </span>
       </div>
@@ -85,7 +87,7 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
       {/* #A 被拒票据（不进本单审批；退回原因即重传依据，报销人核对后另建单重传） */}
       {rejected.length > 0 && (
         <Alert
-          type="warning"
+          type="error"
           showIcon
           style={{ marginBottom: 12 }}
           message={`本次提交有 ${rejected.length} 张票据未通过（未进入审批）`}
@@ -96,10 +98,10 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
               renderItem={(r) => (
                 <List.Item>
                   <div>
-                    <b>{r.file_name || r.invoice_no || "票据"}</b>（{r.invoice_no || "未识别票号"}）· {r.category}
+                    <StatusTag status="rejected" /> <b>{r.file_name || r.invoice_no || "票据"}</b>（{r.invoice_no || "未识别票号"}）{" "}
                     {/* #93 被拒票也可核看原件（重传依据不只文字） */}
                     <OriginalLink detail={detail} objectKey={r.invoice_input?.object_key} />
-                    <div style={{ whiteSpace: "pre-wrap", color: "#666" }}>
+                    <div style={{ whiteSpace: "pre-wrap", color: "var(--ant-color-text-secondary)" }}>
                       {r.message}
                       {r.suggestion ? `；建议：${r.suggestion}` : ""}
                     </div>
@@ -116,6 +118,7 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
         <Card size="small" title={`票据明细（${tickets.length} 张入审）`} style={{ marginBottom: 12 }}>
           <Table
             size="small"
+            scroll={{ x: 800 }}
             rowKey={(_, i) => String(i)}
             pagination={false}
             dataSource={tickets}
@@ -128,15 +131,15 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
                 title: "金额",
                 width: 110,
                 align: "right",
-                render: (_, t) => `¥${(t.invoice_data.amount ?? 0).toFixed(2)}`,
+                render: (_, t) => <Money value={t.invoice_data.amount} />,
               },
               {
                 title: "风险",
                 render: (_, t) =>
                   (t.invoice_data.risk_flags?.length ?? 0) > 0 ? (
-                    <Tag color="orange">{t.invoice_data.risk_flags?.[0]}</Tag>
+                    <><StatusTag status="notice" /> {t.invoice_data.risk_flags?.[0]}</>
                   ) : (
-                    <span style={{ color: "#ccc" }}>—</span>
+                    <span style={{ color: "var(--ant-color-text-secondary)" }}>—</span>
                   ),
               },
               // #93 原件取用：每票可新标签查看/下载对象存储副本（老数据无 object_key 则不渲染列内容）
@@ -153,8 +156,8 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
                 <Table.Summary.Cell index={0} colSpan={4}>
                   <b>票面合计（本单入审金额）</b>
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={1} colSpan={1} align="right">
-                  <b>¥{(total ?? tickets.reduce((s, t) => s + (t.invoice_data.amount ?? 0), 0)).toFixed(2)}</b>
+                <Table.Summary.Cell index={4} align="right">
+                  <Money value={total ?? tickets.reduce((s, t) => s + (t.invoice_data.amount ?? 0), 0)} />
                 </Table.Summary.Cell>
               </Table.Summary.Row>
             )}
@@ -162,19 +165,17 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
         </Card>
       ) : inv ? (
         <Card size="small" title="发票信息" style={{ marginBottom: 12 }}>
-          <Descriptions column={2} size="small">
+          <Descriptions column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} size="small">
             <Descriptions.Item label="发票号码">{inv.invoice_no}</Descriptions.Item>
             <Descriptions.Item label="发票类型">{inv.invoice_type}</Descriptions.Item>
             <Descriptions.Item label="开票日期">{inv.date}</Descriptions.Item>
-            <Descriptions.Item label="票面金额">¥{inv.amount.toFixed(2)}</Descriptions.Item>
+            <Descriptions.Item label="票面金额"><Money value={inv.amount} /></Descriptions.Item>
             <Descriptions.Item label="项目" span={2}>
               {inv.title}
             </Descriptions.Item>
           </Descriptions>
           {inv.risk_flags?.map((f) => (
-            <Tag color="orange" key={f}>
-              {f}
-            </Tag>
+            <div key={f}><StatusTag status="notice" /> {f}</div>
           ))}
           {/* #93 单票（新模型票据仍在 tickets[0]）：原件查看/下载 */}
           <div style={{ marginTop: 8 }}>
@@ -214,7 +215,8 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
             dataSource={checks}
             renderItem={(c) => (
               <List.Item>
-                <Tag color={c.passed ? "success" : "error"}>{c.passed ? "通过" : "不通过"}</Tag>
+                {/* 业务：原有合规检查未通过时，批准必须批注，区别于逐票拒收和金额提示。 */}
+                <StatusTag status={c.passed ? "passed" : "comment_required"} />
                 <span>{c.item}：{c.detail}</span>
               </List.Item>
             )}
@@ -226,19 +228,18 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
       <Descriptions column={1} size="small" bordered style={{ marginBottom: 12 }}>
         <Descriptions.Item label="事前申请">
           {advance ? (
-            <>
-              {advance.app_id}（{advance.start_date} ~ {advance.end_date}，{advance.purpose}）
-              <br />
-              <span style={{ color: "#888" }}>
-                预估 ¥{(advance.estimated_amount ?? 0).toFixed(2)} · 已报 ¥{(advance.reserved_amount ?? 0).toFixed(2)}
+            <div>
+              {advance.app_id}（{advance.start_date} 至 {advance.end_date}，{advance.purpose}）
+              <div className="budget">
+                <div>申请预算<Money value={advance.estimated_amount} /></div>
                 {advance.reserved_amount != null && (
                   <>
-                    {" "}
-                    · 剩 ¥{Math.max(advance.estimated_amount - advance.reserved_amount, 0).toFixed(2)}
+                    <div>提交前占用<Money value={advance.reserved_amount} /></div>
+                    <div>提交前余额<Money value={remainingAmount(advance)} balance /></div>
                   </>
                 )}
-              </span>
-            </>
+              </div>
+            </div>
           ) : (
             "无"
           )}
@@ -264,7 +265,7 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
                         ? "打款"
                         : "作废"}
                   {r.comment ? ` · ${r.comment}` : ""}
-                  <div style={{ color: "#999", fontSize: 12 }}>
+                  <div style={{ color: "var(--ant-color-text-secondary)", fontSize: 12 }}>
                     操作人 {r.actor} · {r.time}
                   </div>
                 </div>

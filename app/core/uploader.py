@@ -23,12 +23,12 @@ class InvoiceInput:
     """统一发票输入 DTO（业务无关，屏蔽来源差异）"""
 
     file_path: str                    # 作用：上传文件落盘路径（本地临时，供 OCR 工具读取）
+    employee_id: str                 # 业务：申报人由调用方显式提供，禁止默认归到演示账号
     object_key: str = ""              # 作用：源文件对象存储 key（MinIO/本地替身，持久副本，DB 存它）
     direction: str = ""               # 业务：费用类型组（内部路由键，非用户选择；当前 travel=差旅），供路由与事前申请匹配
     purpose: str = ""                 # 业务：报销事由，供 Agent 总结与合规判断参考
     declared_amount: float = 0.0      # 业务：申报金额（税前）；与 OCR 抽取金额比对，不一致→风险标记
     payment_method: str = "personal"  # 业务：personal=员工垫付（财务补钱）/ corporate=对公付款（付供应商）
-    employee_id: str = "1001"         # 业务：申报人工号；审批链生成与通知的起点
     mode: str = "advance"             # 业务：报销模式——advance=关联事前申请（默认，差旅行程票挂到已批出差申请）/ direct=直接报销（未做事前申请，凭票直报、不进预算池）
     app_id: str = ""                  # 业务：关联的事前申请单号（advance 模式可空→唯一命中自动挂靠，显式指定以它为准；direct 模式恒空）
     parent_request_id: str = ""       # 业务：#89 退回重提留痕——原报销单号（若本次由某单退回/作废后重提）

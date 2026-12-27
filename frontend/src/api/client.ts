@@ -3,23 +3,64 @@ import type {
   AdvanceApplication,
   RequestDetail,
   RequestSummary,
+  SessionInfo,
   SubmissionStatus,
 } from "./types";
 
-// 作用：统一请求封装：JSON 化、错误提取 detail、中文 message
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(path, init);
-  if (!resp.ok) {
-    let detail = `请求失败（HTTP ${resp.status}）`;
-    try {
-      const body = await resp.json();
-      if (body && typeof body.detail === "string") detail = body.detail;
-    } catch {
-      /* 非 JSON 错误体，用默认文案 */
-    }
-    throw new Error(detail);
+export class ApiError extends Error {
+  constructor(public status: number, detail: string) {
+    super(detail);
   }
-  return resp.json() as Promise<T>;
+}
+
+// 作用：令牌与取消信号仅在内存中随登录会话存在，旧请求不能影响新用户。
+let session: { csrf: string; controller: AbortController; expire: () => void } | null = null;
+
+export function clearSession() {
+  session?.controller.abort();
+  session = null;
+}
+
+export function bindSession(info: SessionInfo, expire: () => void) {
+  clearSession();
+  session = { csrf: info.csrf_token, controller: new AbortController(), expire };
+}
+
+/** 同源业务请求共用凭据、CSRF 与错误处理，保留响应状态供上传区分 200 和 202。 */
+async function send(path: string, init: RequestInit = {}): Promise<Response> {
+  const active = session;
+  const headers = new Headers(init.headers);
+  // 业务：登录前没有令牌。FormData 的 multipart boundary 由浏览器生成。
+  const method = init.method?.toUpperCase() ?? "GET";
+  if (active && !["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("X-CSRF-Token", active.csrf);
+  const signal = init.signal ?? active?.controller.signal;
+  const resp = await fetch(path, { ...init, credentials: "same-origin", cache: "no-store", headers, signal });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => null);
+    signal?.throwIfAborted();
+    // 作用：错误登录由表单提示，只有当前业务会话的 401 才卸载业务页面。
+    if (resp.status === 401) active?.expire();
+    const detail = typeof body?.detail === "string" ? body.detail : `请求失败（HTTP ${resp.status}）`;
+    throw new ApiError(resp.status, resp.status === 403 ? `操作被拒绝：${detail}` : detail);
+  }
+  return resp;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await send(path, init)).json();
+}
+
+export function getMe(signal: AbortSignal) {
+  return request<SessionInfo>("/api/auth/me", { signal });
+}
+
+export function login(username: string, password: string) {
+  return request<SessionInfo>("/api/auth/login", json("POST", { username, password }));
+}
+
+export async function logout() {
+  // 作用：注销返回 204 空响应，不尝试解析 JSON。
+  await send("/api/auth/logout", { method: "POST" });
 }
 
 function json(method: string, body: unknown): RequestInit {
@@ -38,15 +79,11 @@ export type SubmitResult = { accepted: true; request_id: string } | RequestDetai
  *  同步模式返回完整详情（历史行为）。
  */
 export async function submitReimburse(form: FormData): Promise<SubmitResult> {
-  const resp = await fetch("/api/reimburse", { method: "POST", body: form });
-  const body = await resp.json().catch(() => null);
-  if (resp.status === 202 && body?.request_id) {
-    return { accepted: true, request_id: body.request_id as string };
-  }
-  if (!resp.ok) {
-    let detail = `请求失败（HTTP ${resp.status}）`;
-    if (body && typeof body.detail === "string") detail = body.detail;
-    throw new Error(detail);
+  const resp = await send("/api/reimburse", { method: "POST", body: form });
+  const body = await resp.json();
+  if (resp.status === 202) {
+    if (!body?.request_id) throw new Error("未取得提交任务编号");
+    return { accepted: true, request_id: body.request_id };
   }
   return body as RequestDetail;
 }
@@ -73,7 +110,7 @@ export function listSubmissions(params: { employeeId?: string; status?: string }
 /** 审批决策 */
 export function decide(
   requestId: string,
-  payload: { action: string; comment: string; actor: string },
+  payload: { action: string; comment: string },
 ): Promise<RequestDetail> {
   return request<RequestDetail>(`/api/requests/${requestId}/decide`, json("POST", payload));
 }
@@ -81,7 +118,7 @@ export function decide(
 /** 出纳打款（审批通过后确认打款） */
 export function pay(
   requestId: string,
-  payload: { comment: string; actor: string },
+  payload: { comment: string },
 ): Promise<RequestDetail> {
   return request<RequestDetail>(`/api/requests/${requestId}/pay`, json("POST", payload));
 }
@@ -111,7 +148,6 @@ export function listRequests(
 
 /** 创建事前申请 */
 export function createAdvance(body: {
-  employee_id: string;
   direction: string;
   start_date: string;
   end_date: string;

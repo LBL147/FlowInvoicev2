@@ -1,5 +1,6 @@
 """会话接入层。登录签发同源 Cookie，受保护接口复用当前用户依赖。"""
 from secrets import compare_digest
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -34,6 +35,36 @@ def get_current_user(
             raise HTTPException(403, "CSRF 校验失败")
     response.headers["Cache-Control"] = "no-store"
     return SessionInfo.model_validate(identity)
+
+
+CurrentUser = Annotated[SessionInfo, Depends(get_current_user)]
+
+
+async def check_business_session(request: Request, user: CurrentUser) -> None:
+    """业务路由共用会话依赖。旧客户端提交的身份只能用于一致性检查。"""
+    # 业务：读请求的 employee_id 等是列表筛选条件，不作为操作者身份。
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    fields = request.query_params.multi_items()
+    media_type = request.headers.get("content-type", "").split(";")[0].lower().strip()
+    # 作用：复用框架缓存的表单或 JSON，检查重复表单项，上传文件不再读入内存。
+    if media_type in {"multipart/form-data", "application/x-www-form-urlencoded"}:
+        fields.extend((await request.form()).multi_items())
+    elif (not media_type or media_type == "application/json" or media_type.endswith("+json")) and await request.body():
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "请求格式错误")
+        if isinstance(body, dict):
+            fields.extend(body.items())
+    if any(value != user.employee_id for key, value in fields if key in {"employee_id", "actor"}):
+        raise HTTPException(403, "请求身份与当前登录用户不一致")
+
+
+def require_permission(user: SessionInfo, *permissions: str) -> None:
+    """校验业务入口权限，具体单据的步骤和指派仍由原服务核验。"""
+    if not set(permissions).intersection(user.permissions):
+        raise HTTPException(403, "当前账号无权执行此操作")
 
 
 @router.post("/login", summary="登录预置账号")

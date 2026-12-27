@@ -18,7 +18,7 @@ from app.api.advance import router as advance_router
 from app.api.auth import handle_validation_error, router as auth_router
 from app.api.reimburse import router as reimburse_router
 from app.container import Container, build_container
-from app.core.config import ASYNC_ENABLED, RAG_VECTOR_DSN
+from app.core.config import ASYNC_ENABLED, DEMO_EMPLOYEE_ID, RAG_VECTOR_DSN
 
 
 def seed_demo_data(container: Container) -> None:
@@ -27,11 +27,11 @@ def seed_demo_data(container: Container) -> None:
     today = date.today()
     # 幂等守卫：已存在覆盖今天的 active 申请则跳过——异步模式每次重启都会跑 lifespan，
     #       若无条件重插会让重叠申请逐次累积（历史上已累积 ~30 条），自动匹配失去唯一性
-    if container.storage.find_active_advances("1001", "travel", today.isoformat()):
+    if container.storage.find_active_advances(DEMO_EMPLOYEE_ID, "travel", today.isoformat()):
         log_info(logger, "演示事前申请已存在，跳过种入")
         return
     container.advances.create(
-        employee_id="1001",
+        employee_id=DEMO_EMPLOYEE_ID,
         direction="travel",
         start_date=(today - timedelta(days=3)).isoformat(),
         end_date=(today + timedelta(days=4)).isoformat(),
@@ -90,10 +90,12 @@ app = FastAPI(
 | 3001 | 赵六 | 财务（出纳，收款通知） |
 
 ## 5 分钟体验闭环
-1. **`POST /api/reimburse`** 上传发票（用项目里 `demo/样例-火车票.txt`）→ 返回 `request_id`，挂起在 **审核复核**
-2. **小额(≤2000)**：**`POST /api/requests/{id}/decide`**：`action=approve`、`actor=2001` → 直接 **`approved`**（免总经理审批，总经理仅收到告知）
-3. **大额(>2000)**：`actor=2001` 批准后挂起到 **总经理终审**，再以 `action=approve`、`actor=4001` 终审 → `approved`
-4. **出纳打款**：**`POST /api/requests/{id}/pay`**：`actor=3001` → 单据 **`paid`**，通知报销人到账（审批≠支付，仅出纳可打款）
+请先用带账号批次，通过 `POST /api/auth/login` 登录对应人员。业务写请求携带本会话的 `X-CSRF-Token`，切换账号前退出。
+
+1. **员工** 通过 `POST /api/reimburse` 上传发票，取得 `request_id`。
+2. **直属上级** 通过 `POST /api/requests/{id}/decide` 提交 `action=approve` 和意见。
+3. **总经理** 对需要终审的单据登录后使用同一决策接口。
+4. **出纳** 通过 `POST /api/requests/{id}/pay` 确认模拟付款，单据转为 `paid`。
 5. 把 `action` 换成 `return` / `void` 可体验 **退回 / 作废** 分支
 
 ## 状态机速查

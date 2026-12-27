@@ -2,11 +2,12 @@
 # 业务：报销前先创建事前申请单（方向+预估金额+有效期）；差旅报销时按它匹配（docs/02 §12）
 from datetime import date
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
+from app.api.auth import CurrentUser, check_business_session, require_permission
 from app.api.schemas import AdvanceCreate, AdvanceDetail
 
-router = APIRouter(prefix="/api", tags=["事前申请"])
+router = APIRouter(prefix="/api", tags=["事前申请"], dependencies=[Depends(check_business_session)])
 
 
 def _effective_status(app: dict) -> str:
@@ -34,10 +35,12 @@ def _effective_status(app: dict) -> str:
 > Demo 启动时已自动种入一份员工 1001 的差旅申请（覆盖今天 ±4 天），所以直接走报销也能匹配成功；本接口用于新增更多申请。
 """,
 )
-def create_advance(request: Request, body: AdvanceCreate):
+def create_advance(request: Request, body: AdvanceCreate, user: CurrentUser):
     """创建事前申请单（返回含自动计算的有效期）"""
     container = request.app.state.container
-    return container.advances.create(**body.model_dump())
+    require_permission(user, "advance.create")
+    # 业务：预算申请归属于当前登录员工，客户端不能指定他人。
+    return container.advances.create(employee_id=user.employee_id, **body.model_dump())
 
 
 @router.get(

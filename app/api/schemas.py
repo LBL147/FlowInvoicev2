@@ -24,7 +24,6 @@ class SessionInfo(BaseModel):
 
 class AdvanceCreate(BaseModel):
     """创建事前申请单"""
-    employee_id: str = Field(default="1001", description="员工工号")
     direction: str = Field(default="travel", description="业务方向")
     start_date: str = Field(..., description="出差开始日期 YYYY-MM-DD")
     end_date: str = Field(..., description="出差结束日期 YYYY-MM-DD")
@@ -36,13 +35,11 @@ class DecideRequest(BaseModel):
     """审批决策（人工复核 / 领导决策共用）"""
     action: str = Field(..., pattern="^(approve|return|void)$", description="approve/return/void")
     comment: str = Field(default="", description="意见/原因")
-    actor: str = Field(default="", description="决策人（真实系统从登录态取）")
 
 
 class PayRequest(BaseModel):
     """出纳打款（审批通过后由财务出纳确认打款）"""
     comment: str = Field(default="", description="打款备注（如转账流水号）")
-    actor: str = Field(default="", description="打款人（出纳工号，真实系统从登录态取）")
 
 
 class RequestSummary(BaseModel):

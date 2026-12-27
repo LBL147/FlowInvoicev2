@@ -1,0 +1,479 @@
+// S03A 真实浏览器验收。Node 22+，运行 node qa/browser_session.cjs <前端构建目录或 --dev>。
+const assert = require("node:assert/strict");
+const { spawn, spawnSync } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { setTimeout: wait } = require("node:timers/promises");
+const { chromium } = require("playwright");
+
+const python = path.resolve(".venv/Scripts/python.exe");
+const base = "http://127.0.0.1:5173";
+const env = { ...process.env, PYTHON_DOTENV_DISABLED: "1", PYTHONUTF8: "1", FLOWINVOICE_REDIS_DSN: "memory://" };
+const options = { env, windowsHide: true, stdio: "ignore" };
+const password = randomBytes(24).toString("hex");
+let step = "批次初始化";
+
+// 作用：只向本次成功启动的本地服务发送测试数据，端口冲突时停止。
+async function ready(child, url, expected) {
+  for (let i = 0; i < 100; i++) {
+    assert.equal(child.exitCode, null);
+    const response = await fetch(url).catch(() => null);
+    if (response?.status === expected) return;
+    await wait(150);
+  }
+  throw Error("启动超时");
+}
+
+async function verify(browser, directory, output) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8"));
+  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: "zh-CN" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(9000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.name));
+  // 作用：仅记录是否存在离站请求，不输出 URL、凭据或响应内容。
+  context.on("request", (r) => {
+    if (r.url().startsWith("http") && new URL(r.url()).origin !== base) errors.push("external");
+  });
+  const results = { batch: manifest.batch, browser: browser.version(), frontend: path.basename(process.argv[2]), checks: [] };
+  const passed = (check) => {
+    results.checks.push(check);
+    console.log("通过", check);
+  };
+  const text = (value) => page.getByText(value, { exact: true }).first();
+  const menu = (name) => page.getByRole("menuitem", { name, exact: true });
+  const button = (name) => page.getByRole("button", { name });
+  const field = page.getByPlaceholder("请输入密码");
+  const shot = async (name) => {
+    if (await field.count()) assert.ok(!(await field.inputValue()));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
+    await page.screenshot({ path: path.join(output, name + ".png"), animations: "disabled" });
+  };
+  const checkStatus = async (url, status, action) => {
+    const [response] = await Promise.all([page.waitForResponse((r) => r.url() === base + url), action()]);
+    assert.equal(response.status(), status);
+    return response;
+  };
+  async function login(id, menus, valid = true) {
+    step = "登录 " + id;
+    const username = page.getByPlaceholder("请输入工号");
+    await username.fill(id);
+    await username.press("Tab");
+    assert.ok(await field.evaluate((el) => el === document.activeElement));
+    await field.fill(valid ? password : randomBytes(16).toString("hex"));
+    await checkStatus("/api/auth/login", valid ? 200 : 401, () => field.press("Enter"));
+    if (!valid) {
+      await text("账号或口令错误").waitFor();
+      await shot("02-wrong-login");
+      return;
+    }
+    await page.locator("header").filter({ hasText: id }).waitFor();
+    assert.ok(await button("退出登录").isVisible());
+    await page.getByRole("heading", { name: menus[0] }).waitFor();
+    if (page.viewportSize().width < 992) await button("打开菜单").click();
+    await menu(menus[0]).waitFor();
+    await page.locator(".ant-menu-item-selected").filter({ hasText: menus[0] }).waitFor();
+    for (const item of ["提交报销", "审批中心", "出纳端", "我的报销", "事前申请"]) {
+      assert.equal(await menu(item).isVisible(), menus.includes(item), item);
+    }
+    passed(id + " 权限菜单");
+  }
+  async function logout() {
+    step = "退出";
+    await checkStatus("/api/auth/logout", 204, () => button("退出登录").click());
+    await field.waitFor();
+    assert.equal(await page.locator("header").count(), 0);
+  }
+
+  step = "匿名访问";
+  const history = "/api/requests/" + manifest.history_request_id;
+  assert.equal((await context.request.get(base + history)).status(), 401);
+  await checkStatus("/api/auth/me", 401, () => page.goto(base));
+  await field.waitFor();
+  await shot("01-login");
+  const employee = ["提交报销", "我的报销", "事前申请"];
+  await login("1001", employee, false);
+  passed("匿名详情和 me 401，错误登录 401");
+  await login("1001", employee);
+  step = "刷新恢复";
+  await checkStatus("/api/auth/me", 200, () => page.reload());
+  await menu("提交报销").waitFor();
+  assert.ok((await page.locator("header").innerText()).includes("张三"));
+  await shot("03-refresh");
+  passed("刷新恢复身份");
+
+  step = "上传和 403";
+  const file = path.join(directory, "tickets", manifest.tickets[0].file);
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await page.getByPlaceholder("如：上海客户拜访往返高铁").fill("上海客户拜访往返高铁");
+  await page.locator(".ant-select-selector").click();
+  await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
+  // 作用：只在第一次上传去掉请求头，403 由真实后端返回。再次点击走未修改的浏览器请求。
+  await page.route("**/api/reimburse", (route) =>
+    route.continue({ headers: { ...route.request().headers(), "x-csrf-token": undefined } }), { times: 1 });
+  const submit = () => button(/提交报销，交给/).click();
+  await checkStatus("/api/reimburse", 403, submit);
+  await page.getByText(/操作被拒绝.*CSRF/).waitFor();
+  await shot("04-forbidden");
+  step = "同步提交";
+  const response = await checkStatus("/api/reimburse", 200, submit);
+  const detail = await response.json();
+  assert.equal(detail.tickets[0].invoice_input.employee_id, "1001");
+  assert.equal(detail.advance_application.app_id, manifest.app_id);
+  assert.equal(detail.total_amount, 528.5);
+  results.request_id = detail.request_id;
+  const request = "/api/requests/" + detail.request_id;
+  const original = page.getByRole("link", { name: /查看原件/ });
+  await text(detail.request_id).scrollIntoViewIfNeeded();
+  await original.scrollIntoViewIfNeeded();
+  await shot("05-submitted");
+  passed("上传缺 CSRF 403，保留表单重发 200，关联申请 528.50 元");
+  step = "原件";
+  const [popup] = await Promise.all([context.waitForEvent("page"), original.click()]);
+  await popup.waitForLoadState();
+  assert.equal(new URL(popup.url()).origin, base);
+  const originalUrl = popup.url();
+  // 作用：下载响应逐字节比较。浏览器渲染 Windows 文本时会将 CRLF 规范为 LF。
+  const source = fs.readFileSync(file);
+  const preview = await context.request.get(originalUrl);
+  assert.equal(preview.status(), 200);
+  assert.ok((await preview.body()).equals(source));
+  assert.equal((await popup.locator("body").innerText()).trim(), source.toString("utf8").replaceAll("\r\n", "\n").trim());
+  await popup.close();
+  passed("同源中文文件名原件新标签预览");
+  step = "同源标签页清理";
+  const sibling = await context.newPage();
+  await sibling.goto(base);
+  await sibling.getByRole("menuitem", { name: "我的报销" }).click();
+  await sibling.getByRole("button", { name: "查看详情" }).first().click();
+  await sibling.locator(".ant-modal").waitFor();
+  await page.bringToFront();
+  await logout();
+  await sibling.getByPlaceholder("请输入密码").waitFor();
+  assert.equal(await sibling.locator(".ant-modal").count(), 0);
+  await sibling.close();
+  passed("同源另一标签随注销关闭旧详情并回登录页");
+  assert.equal((await context.request.get(base + request)).status(), 401);
+  assert.equal((await context.request.get(originalUrl)).status(), 401);
+  await checkStatus("/api/auth/me", 401, () => page.reload());
+  await field.waitFor();
+  await shot("06-logout");
+  passed("退出 204，详情、原件及刷新 me 401");
+
+  await login("1002", employee);
+  step = "切换账号";
+  assert.equal(await page.getByPlaceholder("如：上海客户拜访往返高铁").inputValue(), "");
+  assert.equal(await page.locator(".ant-upload-list-item").count(), 0);
+  assert.ok(!(await page.locator("body").innerText()).includes(detail.request_id));
+  step = "员工申请";
+  await menu("事前申请").click();
+  await text("暂无事前申请").waitFor();
+  for (const id of ["start_date", "end_date"]) {
+    const date = page.locator("#" + id);
+    await date.fill(manifest.date);
+    await date.press("Enter");
+    assert.equal(await date.inputValue(), manifest.date);
+  }
+  await page.locator("#purpose").fill("研发出差");
+  const created = await checkStatus("/api/advance", 200, () => button("创建申请").click());
+  const application = await created.json();
+  assert.equal(application.employee_id, "1002");
+  await text(application.app_id).waitFor();
+  await shot("07-advance");
+  passed("周八创建事前申请，归属 1002");
+  await menu("我的报销").click();
+  await text("还没有报销单").waitFor();
+  await shot("07-other-employee");
+  passed("切换员工后无旧表单、文件、详情和列表");
+  step = "会话到期";
+  // 业务：只缩短本次随机新批次内周八的会话，轮询收到真实 401 后应卸载业务树。
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(path.join(directory, "flowinvoice.db"));
+  assert.equal(db.prepare("UPDATE auth_sessions SET expires_at=0 WHERE employee_id='1002'").run().changes, 1);
+  db.close();
+  await text("登录已失效，请重新登录").waitFor();
+  await shot("08-expired");
+  let polls = 0;
+  page.on("request", (r) => { if (r.url().includes("employee_id=1002")) polls++; });
+  await wait(5300);
+  assert.equal(polls, 0);
+  passed("真实过期后轮询 401，回登录并停止轮询");
+
+  await login("2001", ["审批中心"]);
+  step = "复核人待办";
+  await button("查看并处理").first().click();
+  const approve = button(/批\s*准/);
+  await approve.scrollIntoViewIfNeeded();
+  await page.locator(".ant-modal textarea").fill("确认模拟票据");
+  await shot("09-review");
+  assert.ok(await approve.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return document.elementFromPoint(box.x + 5, box.bottom - 3)?.closest("button") === el;
+  }));
+  const approved = await checkStatus(request + "/decide", 200, () => approve.click());
+  assert.equal((await approved.json()).decision.actor, "2001");
+  await page.locator(".ant-modal").waitFor({ state: "hidden" });
+  await logout();
+  await login("4001", ["审批中心"]);
+  await text("暂无待办").waitFor();
+  await shot("10-leader");
+  await logout();
+  await login("2003", ["审批中心"]);
+  await text("暂无待办").waitFor();
+  await logout();
+  await login("3001", ["出纳端"]);
+  await page.getByText(/已打款（1）/).waitFor();
+  await shot("11-cashier");
+  step = "确认模拟付款";
+  await button(/查\s*看/).first().click();
+  const pay = button("确认模拟打款");
+  await pay.scrollIntoViewIfNeeded();
+  assert.equal(await page.getByRole("link", { name: /查看原件/ }).count(), 0);
+  const paid = await checkStatus(request + "/pay", 200, () => pay.click());
+  assert.equal((await paid.json()).payment.actor, "3001");
+  await page.getByText(/已打款（2）/).waitFor();
+  passed("李四复核和赵六确认模拟付款，操作记录为 2001/3001");
+  await logout();
+  // 作用：独立验证前端异步分支。仅模拟受理和任务状态，单据详情仍由真实接口读取。
+  await login("1001", employee);
+  step = "前端 202 兼容";
+  const task = "/api/submissions/" + detail.request_id;
+  let queries = 0;
+  await page.route("**/api/reimburse", (route) =>
+    route.fulfill({ status: 202, json: { request_id: detail.request_id, status: "pending" } }));
+  await page.route("**" + task, (route) => {
+    queries++;
+    return route.fulfill({ json: { request_id: detail.request_id, status: queries === 2 ? "succeeded" : "pending" } });
+  });
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await checkStatus("/api/reimburse", 202, submit);
+  await text("正在提交报销（异步后台处理）").waitFor();
+  await text(detail.request_id).waitFor();
+  await original.waitFor();
+  assert.equal(queries, 2);
+  await checkStatus("/api/reimburse", 202, submit);
+  await text("正在提交报销（异步后台处理）").waitFor();
+  await logout();
+  const stopped = queries;
+  await wait(2400);
+  assert.equal(queries, stopped);
+  // 作用：仅异步兼容用例替代受理与轮询，后续状态和预算必须来自真实业务接口。
+  await page.unroute("**/api/reimburse");
+  await page.unroute("**" + task);
+  passed("前端模拟 202、pending、succeeded，真实详情回读，处理中退出停止轮询");
+  // 业务：同批追加机票、住宿和历史重复票。前一笔已付 528.50，加本次批准 1,471.50 后应超预算 200 元。
+  await login("1001", employee);
+  step = "多票及状态";
+  await page.locator('input[type="file"]').setInputFiles(
+    manifest.tickets.slice(1).map((ticket) => path.join(directory, "tickets", ticket.file)));
+  await page.locator(".ant-select-selector").click();
+  await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
+  const multi = await (await checkStatus("/api/reimburse", 200, submit)).json();
+  assert.equal(multi.total_amount, 1471.5);
+  assert.equal(multi.rejected.length, 1);
+  results.multi_id = multi.request_id;
+  const tag = (label) => page.locator(".status").filter({ hasText: label }).first();
+  async function checkTag(label) {
+    const element = tag(label);
+    await element.locator("svg").waitFor();
+    return element.evaluate((node) => getComputedStyle(node).color);
+  }
+  const colors = new Set();
+  for (const label of ["拒收", "需批注", "通过"]) colors.add(await checkTag(label));
+  await tag("拒收").evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await shot("12-rejected");
+  await tag("需批注").evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await shot("13-checks");
+  await logout();
+  await login("2001", ["审批中心"]);
+  await button("查看并处理").first().click();
+  await page.locator(".ant-modal textarea").fill("已核对住宿与出差预算，批准超额部分");
+  const decision = await checkStatus("/api/requests/" + multi.request_id + "/decide", 200, () => approve.click());
+  assert.equal((await decision.json()).status, "approved");
+  await page.locator(".ant-modal").waitFor({ state: "hidden" });
+  await logout();
+
+  await login("1001", employee);
+  step = "申报差异提示";
+  // 作用：复制票面到内存并换新模拟票号，原文件保持不变。单票申报与实际金额不同，触发既有提示。
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "回程交通.txt", mimeType: "text/plain",
+    buffer: Buffer.from(source.toString("utf8").replace(manifest.tickets[0].invoice_no, manifest.batch + "-E")),
+  });
+  await page.getByText("直接报销（未做事前申请）").click();
+  await page.locator("#declared_amount").fill("600");
+  await checkStatus("/api/reimburse", 200, submit);
+  colors.add(await checkTag("提示"));
+  assert.equal(colors.size, 4);
+  await tag("提示").evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await shot("14-notice");
+  passed("真实多票与单票，拒收、需批注、通过、提示各有图标、文字和不同颜色");
+  await logout();
+
+  // 作用：同一真实会话内切换尺寸，检查键盘入口和表格本身的滚动范围。
+  for (const [width, height] of [[1366, 768], [1920, 1080], [390, 844]]) {
+    const mobile = width === 390;
+    const size = width + "x" + height;
+    step = size + " 登录及导航";
+    await page.setViewportSize({ width, height });
+    await shot(size + "-login");
+    await login("1001", employee);
+    await page.getByRole("heading", { name: "提交报销" }).waitFor();
+    if (mobile) {
+      await page.keyboard.press("Escape");
+      await page.locator(".ant-drawer").waitFor({ state: "hidden" });
+      await shot(size + "-submit");
+      await button("打开菜单").press("Enter");
+      await menu("提交报销").waitFor();
+      // 作用：抽屉挂载时仍在屏幕外，等菜单项可点击再保存完整展开的证据。
+      await menu("提交报销").click({ trial: true });
+      await page.locator(".nav-drawer .run-mode").waitFor();
+      await shot(size + "-menu");
+    } else {
+      await button("收起菜单").press("Enter");
+      await page.locator(".ant-layout-sider-collapsed").waitFor();
+      await shot(size + "-collapsed");
+      await button("展开菜单").press("Enter");
+      await page.locator(".ant-layout-sider-collapsed").waitFor({ state: "detached" });
+    }
+    step = size + " 键盘进入列表";
+    await menu("提交报销").press("ArrowDown");
+    await page.locator(".ant-menu-item:focus").filter({ hasText: "我的报销" }).waitFor();
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "我的报销" }).waitFor();
+    await text(multi.request_id).waitFor();
+    if (mobile) await page.locator(".ant-drawer").waitFor({ state: "hidden" });
+    const amount = page.locator(".ant-table .money").filter({ hasText: "¥1,471.50" });
+    assert.equal(await amount.evaluate((node) => getComputedStyle(node).textAlign), "right");
+    await shot(size + "-list");
+    if (mobile) {
+      const scroller = page.locator(".ant-table-content");
+      assert.ok(await scroller.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth;
+        return el.scrollLeft > 0 && window.scrollX === 0;
+      }));
+      await shot(size + "-scroll");
+      await button("查看详情").first().press("Enter");
+      await page.getByRole("dialog").waitFor();
+      // 作用：弹窗动画开始时遮罩已显示，等待正文与关闭按钮可交互再截图和按 Esc。
+      await page.locator(".ant-modal-close").click({ trial: true });
+      await page.locator(".ant-modal-close").focus();
+      await shot(size + "-detail");
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await button("打开菜单").click();
+    }
+    step = size + " 键盘进入申请";
+    await page.locator(".ant-menu-item-selected").filter({ hasText: "我的报销" }).waitFor();
+    await menu("我的报销").press("ArrowDown");
+    await page.locator(".ant-menu-item:focus").filter({ hasText: "事前申请" }).waitFor();
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "事前申请" }).waitFor();
+    if (mobile) await page.locator(".ant-drawer").waitFor({ state: "hidden" });
+    const balance = page.locator(".budget .over");
+    await balance.waitFor();
+    assert.ok((await balance.textContent()).includes("¥-200.00"));
+    await text("已超预算 200.00 元").waitFor();
+    await shot(size + "-advance");
+    step = size + " 键盘表单";
+    await page.locator("#estimated_amount").press("Control+a");
+    await page.keyboard.type("1234.56");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("#purpose").evaluate((el) => el === document.activeElement), true);
+    await page.keyboard.insertText("出差申请键盘检查");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await text("请选择开始日期").waitFor();
+    assert.equal(await page.locator("#estimated_amount").inputValue(), "1234.56");
+    await shot(size + "-validation");
+    if (mobile) {
+      await button("打开菜单").click();
+      await page.locator(".ant-menu-item-selected").filter({ hasText: "事前申请" }).waitFor();
+      await menu("提交报销").click();
+      await page.locator(".ant-drawer").waitFor({ state: "hidden" });
+      await page.locator(".ant-select-selector").click();
+      await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
+      await page.locator(".ant-select-selection-item .over").waitFor();
+      await page.locator(".ant-select-dropdown").waitFor({ state: "hidden" });
+      await page.locator(".ant-select-selection-item").evaluate((el) => el.scrollIntoView({ block: "center" }));
+      assert.ok(await page.locator(".ant-select-selection-item").evaluate((el) => el.scrollHeight <= el.clientHeight + 1));
+      await shot(size + "-selection");
+    } else {
+      await page.locator(".ant-menu-item-selected").filter({ hasText: "事前申请" }).waitFor();
+    }
+    await logout();
+    passed(size + " 登录、导航、列表、申请、键盘校验、金额和负余额、退出及页面宽度");
+  }
+  // 业务：非员工账号在大屏和抽屉中也只能进入各自的队列。
+  for (const [width, height] of [[1920, 1080], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const id of ["2001", "4001", "3001"]) {
+      const finance = id === "3001";
+      await login(id, [finance ? "出纳端" : "审批中心"]);
+      if (width === 390) {
+        await page.keyboard.press("Escape");
+        await page.locator(".ant-drawer").waitFor({ state: "hidden" });
+      }
+      if (id === "4001") await text("暂无待办").waitFor();
+      else await button(finance ? "查看" : "查看并处理").first().waitFor();
+      await shot(width + "x" + height + "-" + id);
+      await logout();
+    }
+  }
+  assert.deepEqual(errors, []);
+  passed("三种视口四角色的权限菜单、标题与退出，未捕获页面脚本异常或外部 HTTP 请求");
+  fs.writeFileSync(path.join(output, "checks.json"), JSON.stringify(results, null, 2) + "\n");
+}
+
+async function main() {
+  const dev = process.argv[2] === "--dev";
+  const build = path.resolve(process.argv[2]);
+  if (!dev) assert.ok(fs.existsSync(path.join(build, "index.html")));
+  for (const port of [5173, 8000]) {
+    const probe = require("node:net").createServer();
+    await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
+    probe.close();
+  }
+  const name = "s03a-browser-" + randomBytes(5).toString("hex");
+  const seed = ["-m", "scripts.seed_demo"];
+  // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
+  const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts"],
+    { env, windowsHide: true, input: password + "\n" });
+  assert.equal(created.status, 0);
+  const root = ".flowinvoice/batches";
+  const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
+  assert.equal(batches.length, 1);
+  const batch = batches[0];
+  const evidence = path.resolve("output/playwright/s03a");
+  fs.mkdirSync(evidence, { recursive: true });
+  const output = path.join(evidence, batch);
+  fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
+  console.log(batch);
+  const api = spawn(python, [...seed, "--serve", batch, "--port", "8000"], options);
+  const host = ["--host", "127.0.0.1", "--port", "5173", "--strictPort"];
+  const web = dev
+    ? spawn("npm.cmd --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort", { ...options, shell: true })
+    : spawn(process.execPath, ["node_modules/vite/bin/vite.js", "preview", "--outDir", build, ...host],
+        { ...options, cwd: "frontend" });
+  let browser;
+  try {
+    step = "本地服务启动";
+    await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
+    await ready(web, base + "/api/auth/me", 401);
+    browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
+    await verify(browser, path.resolve(root, batch), output);
+  } finally {
+    // 作用：Windows 的 npm.cmd 启动子进程，结束本次创建的开发服务及其 Vite 子进程。
+    if (dev && web.exitCode === null) spawnSync("taskkill", ["/PID", String(web.pid), "/T", "/F"], options);
+    else web.kill();
+    api.kill();
+    await browser?.close();
+  }
+}
+
+main().catch((error) => {
+  // 作用：浏览器原始异常可能包含表单值，只输出失败阶段与代码位置。
+  console.error(step, error.name, error.stack.split("\n").filter((line) => line.includes("browser_session.cjs")));
+  process.exitCode = 1;
+});

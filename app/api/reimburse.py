@@ -3,9 +3,10 @@
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 
+from app.api.auth import CurrentUser, check_business_session, require_permission
 from app.api.schemas import DecideRequest, PayRequest, RequestDetail, RequestSummary, SubmissionStatus
 from app.api.service import _live_state, _submission_status, decide, pay, request_view, retry_submission, start_reimbursement
 from app.container import Container
@@ -13,7 +14,7 @@ from app.core.config import ASYNC_ENABLED
 from app.core.ids import new_request_id
 from app.core.uploader import UploadValidationError
 
-router = APIRouter(prefix="/api", tags=["报销"])
+router = APIRouter(prefix="/api", tags=["报销"], dependencies=[Depends(check_business_session)])
 
 # 原件预览/下载：按扩展名定媒体类型（图片/PDF 内联预览，其余浏览器按下载处理）
 # 业务：发票源文件权威副本在对象存储（docs/06 §5），预览/下载从对象存储取，不依赖本地临时缓存
@@ -80,22 +81,24 @@ def _submit_uploads(container, uploads: list[UploadFile], meta: dict) -> list[di
 )
 def submit_reimburse(
     request: Request,
+    user: CurrentUser,
     file: UploadFile | None = File(None, description="单张发票文件（与 files 二选一；兼容单票调用/旧客户端）"),
     files: list[UploadFile] | None = File(None, description="#A 批量发票（1..10 张，与 file 二选一）"),
     direction: str = Form("travel", description="费用类型组（内部路由键；当前仅差旅 travel=个人报销首个实例）"),
     purpose: str = Form("", description="报销事由"),
     declared_amount: float = Form(0.0, description="申报金额（税前）；单票=该票申报额；多票留 0 按票面申报（与票面比对见风险标记）"),
     payment_method: str = Form("personal", description="personal=个人垫付/corporate=对公付款"),
-    employee_id: str = Form("1001", description="员工工号"),
     mode: str = Form("advance", description="报销模式：advance=关联事前申请（默认）/ direct=直接报销（不关联，不进预算池）"),
     app_id: str = Form("", description="关联事前申请单号（advance 模式可空自动匹配；direct 模式忽略）"),
     parent_request_id: str = Form("", description="退回重提留痕：原报销单号（该单须已退回/作废）"),
 ):
     """报销端：上传发票（1..10 张）→ 启动 Agent 闭环（返回首个挂起点，等待审核人员复核）"""
+    require_permission(user, "reimburse.submit")
     container = _container(request)
     # 作用：#89 退回重提留痕——关联原单仅限已退回/作废（发票池已释放、可改后重提）；
     #       校验放上传前，避免无效关联时白落盘
     if parent_request_id:
+        require_permission(user, "reimburse.resubmit")
         parent = container.storage.get_request(parent_request_id)
         if parent is None:
             raise HTTPException(status_code=400, detail=f"关联的原报销单不存在: {parent_request_id}")
@@ -115,7 +118,8 @@ def submit_reimburse(
         "direction": direction,
         "purpose": purpose,
         "payment_method": payment_method,
-        "employee_id": employee_id,
+        # 业务：整批共用会话工号，同步图和异步任务快照走同一份输入。
+        "employee_id": user.employee_id,
         "mode": mode,
         "app_id": app_id,
         "parent_request_id": parent_request_id,
@@ -131,7 +135,7 @@ def submit_reimburse(
     # 作用：异步模式提交即返回 202 + 任务状态（worker 处理中，前端轮询 #53）；
     #       同步模式返回完整详情（历史行为不变）；入队失败降级同步时仍 202，任务行已对齐实际结果
     if ASYNC_ENABLED:
-        return JSONResponse(status_code=202, content=result)
+        return JSONResponse(status_code=202, content=result, headers={"Cache-Control": "no-store"})
     return request_view(container, result)
 
 
@@ -195,8 +199,9 @@ broker 不可达时降级同步直跑）。
 - 重试成功后前端继续轮询（pending → succeeded），单据在 `succeeded` 后查询详情
 """,
 )
-def retry_failed_submission(request: Request, request_id: str):
+def retry_failed_submission(request: Request, request_id: str, user: CurrentUser):
     """失败任务重试入口：仅 failed → pending 重新投递"""
+    require_permission(user, "reimburse.submit")
     container = _container(request)
     try:
         result = retry_submission(container, request_id)
@@ -224,7 +229,7 @@ def retry_failed_submission(request: Request, request_id: str):
 
 **幂等**：单据已终态且本次决策与已记录完全一致（双击 / 客户端重试）→ 直接返回当前状态，不二次推进、不重发通知。
 
-**入参**：`action`（approve / return / void）、`comment`（意见，退回/作废时填原因）、`actor`（决策人工号，Demo 直接传，真实系统从登录态获取）。
+**入参**：`action`（approve / return / void）、`comment`（意见，退回/作废时填原因）。决策人由登录会话确定。
 
 **返回**：决策后的最新状态（步骤推进 / 终态 + 通知留痕）。
 """,
@@ -233,8 +238,10 @@ def decide_request(
     request: Request,
     request_id: str,
     body: DecideRequest,
+    user: CurrentUser,
 ):
     """审批决策：审核人员 approve/return；领导 approve/void（实时态校验收敛在 service.decide）"""
+    require_permission(user, "review.decide", "leader.decide")
     # 业务：路由层只做"存在性 + 错误映射"（#B）——允许动作/幂等闸/实时步判定全在 decide 内一处完成，
     #       避免路由按落后的行拦截/放行架空实时态校验；存在性用实时态（checkpoint 在、行缺失也算存在）
     container = _container(request)
@@ -243,7 +250,7 @@ def decide_request(
     # 业务：decide 内决策人必须与审批链当前步骤角色一致（越权 → 403）；
     #       批准软闸门未通过项须填意见（#88，抛 ValueError → 400，非 500）
     try:
-        result = decide(container, request_id, body.action, body.comment, body.actor)
+        result = decide(container, request_id, body.action, body.comment, user.employee_id)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
@@ -260,7 +267,7 @@ def decide_request(
 
 **业务边界**：审批≠支付——审批链角色只批准不碰钱；打款是财务域动作，仅出纳（角色"财务"）可执行，越权 → 403。
 
-**入参**：`comment`（打款备注，如转账流水号）、`actor`（出纳工号，Demo 直接传 3001）。
+**入参**：`comment`（打款备注，如转账流水号）。出纳工号由登录会话确定。
 
 **返回**：打款后的最新状态（`status=paid` + `payment` 打款记录 + 站内通知留痕）。
 """,
@@ -269,11 +276,13 @@ def pay_request(
     request: Request,
     request_id: str,
     body: PayRequest,
+    user: CurrentUser,
 ):
     """出纳打款：approved → paid（校验单据存在/状态，仅限出纳角色）"""
+    require_permission(user, "payment.confirm")
     container = _container(request)
     try:
-        result = pay(container, request_id, body.comment, body.actor)
+        result = pay(container, request_id, body.comment, user.employee_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except PermissionError as exc:
@@ -350,6 +359,7 @@ def get_original(request: Request, request_id: str, object_key: str):
         content=content,
         media_type=media_type,
         headers={
+            "Cache-Control": "no-store",
             # 作用：只传 RFC 5987 编码后的原名，避免响应头再次写入中文导致 Latin-1 编码失败。
             "Content-Disposition": f"inline; filename*=UTF-8''{quote(name, safe='')}"
         },

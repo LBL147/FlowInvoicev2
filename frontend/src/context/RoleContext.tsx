@@ -1,38 +1,98 @@
-// 角色上下文 —— 顶部切换角色，模拟"登录态"
-// 业务：Demo 无登录/SSO，用角色下拉模拟登录；真实系统由登录态注入 employee_id
-// 关键：审批中心按 角色×步骤 渲染可操作按钮，与后端 _authorize 权限校验一致
-import { createContext, useContext, useState, type ReactNode } from "react";
-
-export interface RoleDef {
-  id: string;
-  name: string;
-  label: string;
-  canReview: boolean; // 是否为审核人（review 步骤可操作）
-  canLead: boolean; // 是否为总经理/领导（leader_decision 步骤可操作，大额>2000 才需终审）
-  canPay: boolean; // 是否为出纳/财务（approved 后执行打款，审批≠支付）
-}
-
-export const ROLES: RoleDef[] = [
-  { id: "1001", name: "张三", label: "报销人", canReview: false, canLead: false, canPay: false },
-  { id: "2001", name: "李四", label: "审核人 · 直属上级", canReview: true, canLead: false, canPay: false },
-  { id: "3001", name: "赵六", label: "出纳 · 财务", canReview: false, canLead: false, canPay: true },
-  { id: "4001", name: "孙七", label: "总经理 · 最终审批", canReview: false, canLead: true, canPay: false },
-];
+import { App as AntApp, Button, Result, Spin } from "antd";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { ApiError, bindSession, clearSession, getMe, logout } from "../api/client";
+import type { SessionInfo } from "../api/types";
+import { LoginPage } from "../pages/LoginPage";
 
 interface RoleContextValue {
-  role: RoleDef;
-  setRole: (r: RoleDef) => void;
+  user: SessionInfo;
+  can: (permission: string) => boolean;
+  signOut: () => Promise<void>;
 }
 
 const RoleContext = createContext<RoleContextValue | null>(null);
 
+/** 启动先恢复服务端身份。会话结束时卸载整个业务树，销毁表单、详情、提示和轮询。 */
 export function RoleProvider({ children }: { children: ReactNode }) {
-  const [role, setRole] = useState<RoleDef>(ROLES[0]);
-  return <RoleContext.Provider value={{ role, setRole }}>{children}</RoleContext.Provider>;
+  const [user, setUser] = useState<SessionInfo | null>(null);
+  const tabs = useRef<BroadcastChannel | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [expired, setExpired] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  function reset(isExpired: boolean) {
+    clearSession();
+    setUser(null);
+    setExpired(isExpired);
+  }
+
+  function restore(info: SessionInfo) {
+    bindSession(info, () => reset(true));
+    setUser(info);
+  }
+
+  useEffect(() => {
+    if (!loading) return;
+    const controller = new AbortController();
+    // 作用：忽略 StrictMode 重挂载前的响应，网络故障允许重试身份恢复。
+    getMe(controller.signal)
+      .then((info) => {
+        if (!controller.signal.aborted) restore(info);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setFailed(!(error instanceof ApiError && error.status === 401));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [loading]);
+
+  useEffect(() => {
+    if (!user) return;
+    // 业务：固定期限不续期。没有请求的页面也应在到期时返回登录。
+    const timer = window.setTimeout(() => reset(true), Math.max(0, user.expires_at * 1000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [user]);
+
+  useEffect(() => {
+    // 作用：同源标签共享 Cookie，换人时只广播变更事件，其他页面重新取 me。
+    const channel = new BroadcastChannel("flowinvoice-session");
+    tabs.current = channel;
+    channel.onmessage = () => window.location.reload();
+    return () => {
+      channel.close();
+      clearSession();
+    };
+  }, []);
+
+  function notifyTabs() {
+    tabs.current?.postMessage("changed");
+  }
+
+  async function signOut() {
+    await logout();
+    reset(false);
+    notifyTabs();
+  }
+
+  if (loading) return <Spin fullscreen tip="正在确认登录状态" />;
+  if (failed) {
+    return <Result status="warning" title="暂时无法确认登录状态"
+      extra={<Button onClick={() => { setFailed(false); setLoading(true); }}>重试</Button>} />;
+  }
+  if (!user) {
+    return <LoginPage expired={expired} onLogin={(info) => { restore(info); notifyTabs(); }} />;
+  }
+  return (
+    <RoleContext.Provider value={{ user, can: (permission) => user.permissions.includes(permission), signOut }}>
+      <AntApp>{children}</AntApp>
+    </RoleContext.Provider>
+  );
 }
 
 export function useRole(): RoleContextValue {
   const ctx = useContext(RoleContext);
-  if (!ctx) throw new Error("useRole 必须在 <RoleProvider> 内使用");
+  if (!ctx) throw new Error("useRole 必须在登录后的业务页面内使用");
   return ctx;
 }

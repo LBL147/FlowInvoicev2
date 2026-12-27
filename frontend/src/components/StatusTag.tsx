@@ -1,12 +1,24 @@
-// 状态徽标与步骤文案 —— 把后端状态码映射成中文 + 颜色
+import {
+  CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, EditOutlined, InfoCircleOutlined,
+  MinusCircleOutlined, RollbackOutlined, WalletOutlined,
+} from "@ant-design/icons";
 import { Tag } from "antd";
+import type { ReactNode } from "react";
 
-const STATUS_MAP: Record<string, { color: string; label: string }> = {
-  in_review: { color: "processing", label: "审批中" },
-  returned: { color: "error", label: "已退回" },
-  approved: { color: "success", label: "已批准" },
-  paid: { color: "cyan", label: "已打款" },
-  voided: { color: "default", label: "已作废" },
+const STATUS_MAP: Record<string, [string, string, ReactNode]> = {
+  in_review: ["processing", "审批中", <ClockCircleOutlined />],
+  returned: ["error", "已退回", <RollbackOutlined />],
+  approved: ["success", "已批准", <CheckCircleOutlined />],
+  paid: ["success", "已打款", <WalletOutlined />],
+  voided: ["default", "已作废", <MinusCircleOutlined />],
+  active: ["success", "有效", <CheckCircleOutlined />],
+  expired: ["default", "已过期", <ClockCircleOutlined />],
+  used: ["processing", "已核销（旧）", <CheckCircleOutlined />],
+  failed: ["error", "处理失败", <CloseCircleOutlined />],
+  rejected: ["error", "拒收", <CloseCircleOutlined />],
+  comment_required: ["warning", "需批注", <EditOutlined />],
+  notice: ["processing", "提示", <InfoCircleOutlined />],
+  passed: ["success", "通过", <CheckCircleOutlined />],
 };
 
 const STEP_MAP: Record<string, string> = {
@@ -15,9 +27,10 @@ const STEP_MAP: Record<string, string> = {
   done: "流程结束",
 };
 
+/** 不依赖颜色传达业务含义。未知状态保留原值，不能推断为通过。 */
 export function StatusTag({ status }: { status: string }) {
-  const m = STATUS_MAP[status] ?? { color: "default", label: status };
-  return <Tag color={m.color}>{m.label}</Tag>;
+  const [color, label, icon] = STATUS_MAP[status] ?? ["default", status, <InfoCircleOutlined />];
+  return <Tag className="status" bordered={false} color={color} icon={icon}>{label}</Tag>;
 }
 
 export function StepText({ step }: { step: string }) {

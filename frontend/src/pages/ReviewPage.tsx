@@ -1,45 +1,28 @@
 // 审批中心（审核端）—— 按角色显示待办，查看详情 + 批准/退回/作废
 // 业务：按钮按 角色×步骤 渲染，与后端 _authorize 权限一致；越权按钮不出现
-import { useEffect, useState } from "react";
-import { Button, Card, Empty, Input, List, Modal, Space, Typography, message } from "antd";
+import { useCallback, useState } from "react";
+import { Alert, App as AntApp, Button, Card, Input } from "antd";
 import { decide, getRequest, listRequests } from "../api/client";
-import type { RequestDetail, RequestSummary } from "../api/types";
-import { RequestDetailPanel } from "../components/RequestDetailPanel";
-import { StatusTag, StepText } from "../components/StatusTag";
+import type { RequestDetail } from "../api/types";
+import { RefreshButton, RequestModal, RequestTable } from "../components/RequestTable";
+import { useRecords } from "../components/useRecords";
 import { useRole } from "../context/RoleContext";
 
-const POLL_MS = 5000;
-
 export function ReviewPage() {
-  const { role } = useRole();
-  const [items, setItems] = useState<RequestSummary[]>([]);
+  const { user, can } = useRole();
+  const { message } = AntApp.useApp();
   const [current, setCurrent] = useState<RequestDetail | null>(null);
-  const [open, setOpen] = useState(false);
   const [comment, setComment] = useState("");
   const [acting, setActing] = useState(false);
 
-  // 业务：#70 数据隔离——服务端按"当前步骤待我审批"过滤（review 步=审批链首、leader_decision 步=链尾），
-  //       不拉全量再客户端过滤（数据量上来后列表接口/网络是浪费，且口径必须与后端 is_todo_for 一致）
-  const load = async () => {
-    try {
-      const list = await listRequests(undefined, { approver_id: role.id });
-      setItems(list);
-    } catch {
-      /* 轮询失败静默，下个周期重试 */
-    }
-  };
-
-  useEffect(() => {
-    load();
-    const timer = setInterval(load, POLL_MS);
-    return () => clearInterval(timer);
-  }, [role]);
+  // 业务：审批队列只请求当前步骤指派给本人的待办。
+  const load = useCallback(() => listRequests(undefined, { approver_id: user.employee_id }), [user.employee_id]);
+  const { data, error, loading, reload } = useRecords(load, true);
 
   const openDetail = async (id: string) => {
     try {
       setCurrent(await getRequest(id));
       setComment("");
-      setOpen(true);
     } catch (e) {
       message.error((e as Error).message);
     }
@@ -49,10 +32,10 @@ export function ReviewPage() {
     if (!current) return;
     setActing(true);
     try {
-      await decide(current.request_id, { action, comment, actor: role.id });
+      await decide(current.request_id, { action, comment });
       message.success(action === "approve" ? "已批准" : action === "return" ? "已退回" : "已作废");
-      setOpen(false);
-      load();
+      setCurrent(null);
+      reload();
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -60,95 +43,34 @@ export function ReviewPage() {
     }
   };
 
-  // 当前角色可执行的动作（按 角色×步骤）
-  const canActions = role.canReview
-    ? ["approve", "return"]
-    : role.canLead
-      ? ["approve", "void"]
-      : [];
+  // 业务：同一账号可能有多种权限，操作还须匹配当前步骤与实际指派。
+  const chain = current?.approval_chain ?? [];
+  const canReview = current?.current_step === "review" && can("review.decide") && chain[0]?.id === user.employee_id;
+  const canLead = current?.current_step === "leader_decision" && can("leader.decide")
+    && chain[chain.length - 1]?.id === user.employee_id;
 
   return (
-    <Card
-      title={`审批中心（${role.label}）`}
-      extra={<span style={{ color: "#888" }}>每 5 秒自动刷新</span>}
-    >
-      {role.canLead && !role.canReview && (
-        <Typography.Paragraph type="secondary">
-          提示：按公司制度，小额（≤2000）报销免总经理审批，仅直属上级复核并通知您知悉；大额（&gt;2000）才需您终审。
-        </Typography.Paragraph>
-      )}
-      {!role.canReview && !role.canLead && (
-        <Empty description="当前角色（报销人/出纳）没有审批待办，请切换到审核人 / 总经理" />
-      )}
-      <List
-        dataSource={items}
-        locale={{ emptyText: <Empty description="暂无待办" /> }}
-        renderItem={(r) => (
-          <List.Item
-            actions={[
-              <Button key="view" type="primary" onClick={() => openDetail(r.request_id)}>
-                查看并处理
-              </Button>,
-            ]}
-          >
-            <List.Item.Meta
-              title={
-                <Space>
-                  <span>{r.request_id}</span>
-                  <StatusTag status={r.status} />
-                  <span style={{ color: "#888" }}>
-                    <StepText step={r.current_step} />
-                  </span>
-                </Space>
-              }
-              description={`金额 ¥${(r.amount ?? 0).toFixed(2)} · 报销人 ${r.employee_id} · ${r.created_at}`}
-            />
-          </List.Item>
+    <div className="page-stack">
+      <Card className="table-card" title="待我审批" extra={<RefreshButton onRefresh={reload} />}>
+        {error ? <Alert showIcon type="error" message={error} /> : (
+          <RequestTable items={data ?? []} loading={loading} emptyText="暂无待办"
+            showEmployee action="查看并处理" onView={openDetail} />
         )}
-      />
-
-      <Modal
-        title={current ? `${current.request_id} 详情` : ""}
-        open={open}
-        width={760}
-        footer={null}
-        onCancel={() => setOpen(false)}
-      >
-        {current && (
-          <>
-            <RequestDetailPanel detail={current} />
-            {canActions.length > 0 && (
-              <div style={{ marginTop: 16 }}>
-                <Typography.Text type="secondary">审批意见（可选）：</Typography.Text>
-                <Input.TextArea
-                  rows={2}
-                  value={comment}
-                  onChange={(e) => setComment(e.target.value)}
-                  placeholder="填写意见；退回/作废时建议写明原因"
-                  style={{ marginBottom: 12 }}
-                />
-                <Space>
-                  {canActions.includes("approve") && (
-                    <Button type="primary" loading={acting} onClick={() => act("approve")}>
-                      批准
-                    </Button>
-                  )}
-                  {canActions.includes("return") && (
-                    <Button danger loading={acting} onClick={() => act("return")}>
-                      退回
-                    </Button>
-                  )}
-                  {canActions.includes("void") && (
-                    <Button danger loading={acting} onClick={() => act("void")}>
-                      作废
-                    </Button>
-                  )}
-                </Space>
-              </div>
-            )}
-          </>
+      </Card>
+      <RequestModal detail={current} onClose={() => setCurrent(null)}>
+        {(canReview || canLead) && (
+          <div className="decision">
+            <label htmlFor="comment">审批意见（合规检查未通过时，批准须填写理由）</label>
+            <Input.TextArea id="comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)}
+              placeholder="填写审批意见或退回、作废原因" />
+            <div className="form-actions">
+              {canReview && <Button danger loading={acting} onClick={() => act("return")}>退回</Button>}
+              {canLead && <Button danger loading={acting} onClick={() => act("void")}>作废</Button>}
+              <Button type="primary" loading={acting} onClick={() => act("approve")}>批准</Button>
+            </div>
+          </div>
         )}
-      </Modal>
-    </Card>
+      </RequestModal>
+    </div>
   );
 }

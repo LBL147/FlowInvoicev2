@@ -195,7 +195,7 @@ def check_service(directory, password, pipe, first):
     assert DB_PATH == directory / "flowinvoice.db"
     if first:
         # 作用：模拟本机隐藏输入，原样运行带账号和四票的建批逻辑。
-        with patch("scripts.seed_demo.getpass", return_value=password):
+        with patch("scripts.seed_demo.read_demo_password", return_value=password):
             seed_batch(directory, date.today(), with_accounts=True)
         assert DB_PATH.is_file() and (directory / "checkpoints.sqlite").is_file()
     from app.main import app

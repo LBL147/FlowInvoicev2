@@ -99,7 +99,8 @@ def build_router_graph(container):
         record = {
             "role": role,
             "decision": action,
-            "actor": decision.get("actor", "system"),
+            # 业务：人工复核与终审必须记录服务传入的真实工号，不能默认记到系统名下。
+            "actor": decision["actor"],
             "comment": decision.get("comment", ""),
             "time": datetime.now().isoformat(timespec="seconds"),
         }

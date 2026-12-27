@@ -21,12 +21,14 @@ def configure_demo(directory: Path) -> None:
         raise RuntimeError("拒绝启动：演示目录必须是独立批次")
     # 作用：覆盖当前进程和 .env 中的外部服务设置，不改本机配置或 OCR 缓存。
     os.environ.update(
+        PYTHON_DOTENV_DISABLED="1",
         FLOWINVOICE_DATA_DIR=str(directory),
         FLOWINVOICE_LOG_DIR=str(directory / "logs"),
         FLOWINVOICE_PG_DSN="",
         FLOWINVOICE_RAG_VECTOR_DSN="",
         FLOWINVOICE_MINIO_ENDPOINT="",
         FLOWINVOICE_ASYNC="0",
+        FLOWINVOICE_REDIS_DSN="memory://",
         FLOWINVOICE_LLM_API_KEY="",
         FLOWINVOICE_RAG_ENABLED="1",
     )
@@ -41,8 +43,9 @@ def configure_demo(directory: Path) -> None:
         (config.OBJECT_DIR, "objects"),
         (config.LOG_DIR, "logs"),
     )
-    is_local = not any((config.STORAGE_DSN, config.RAG_VECTOR_DSN, config.MINIO_ENDPOINT,
-                        config.ASYNC_ENABLED, config.LLM_API_KEY))
+    is_local = config.REDIS_DSN == "memory://" and not any((
+        config.STORAGE_DSN, config.RAG_VECTOR_DSN, config.MINIO_ENDPOINT, config.ASYNC_ENABLED, config.LLM_API_KEY,
+    ))
     if not is_local or config.DATA_DIR != directory or any(path.resolve() != directory / name for path, name in paths):
         raise RuntimeError("拒绝启动：配置与独立批次不匹配，请在新进程中先配置批次")
 
@@ -104,6 +107,14 @@ def write_tickets(folder: Path, batch: str, day: str, company: str) -> list[dict
     return tickets
 
 
+def read_demo_password() -> str:
+    """交互终端隐藏输入，自动化通过匿名管道传入一次性口令。"""
+    # 作用：Windows 的 getpass 直接读取控制台，重定向时改读标准输入，不回显。
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\r\n")
+    return getpass("设置本批次六个模拟账号的初始口令（至少 12 个字符，不回显）：")
+
+
 def seed_batch(directory: Path, today: date, *, with_accounts: bool = False) -> None:
     """先建唯一的出差申请，再通过现有流程办结历史直报，保留目标单待提交。"""
     # 作用：直接从测试调用也必须先验证配置，不能只在命令行入口做隔离。
@@ -118,7 +129,7 @@ def seed_batch(directory: Path, today: date, *, with_accounts: bool = False) -> 
     if with_accounts:
         from app.adapters.org import load_org_data
 
-        password = getpass("设置本批次六个模拟账号的初始口令（至少 12 个字符，不回显）：")
+        password = read_demo_password()
         container.access.seed_demo_accounts(load_org_data()["account_roles"], password)
     # 业务：先于 FastAPI lifespan 建立覆盖当天的申请，防止自动补入 2,000 元默认申请。
     advance = container.advances.create(

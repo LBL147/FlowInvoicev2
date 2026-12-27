@@ -1,34 +1,22 @@
-// 事前申请（报销端）—— 差旅报销前置条件：创建申请 + 列表
-import { DatePicker, Form, Input, InputNumber, List, Space, Tag, Button, Card, message } from "antd";
+// 事前申请（报销端）—— 创建差旅申请并查看实时预算
+import { PlusOutlined } from "@ant-design/icons";
+import { Alert, App as AntApp, Button, Card, DatePicker, Form, Input, InputNumber, List } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { createAdvance, listAdvances } from "../api/client";
-import type { AdvanceApplication } from "../api/types";
+import { Money, remainingAmount } from "../components/Money";
+import { StatusTag } from "../components/StatusTag";
+import { useRecords } from "../components/useRecords";
 import { useRole } from "../context/RoleContext";
 
-const ADVANCE_STATUS: Record<string, { color: string; label: string }> = {
-  active: { color: "green", label: "有效" },
-  expired: { color: "default", label: "已过期" },
-  // used 仅兼容旧库遗留数据（预算池模型下不再自动置，#91）
-  used: { color: "blue", label: "已核销(旧)" },
-};
-
+/** 差旅申请由当前登录员工创建，列表沿用本人筛选。 */
 export function AdvancePage() {
-  const { role } = useRole();
+  const { user } = useRole();
+  const { message } = AntApp.useApp();
   const [form] = Form.useForm();
-  const [items, setItems] = useState<AdvanceApplication[]>([]);
   const [creating, setCreating] = useState(false);
-
-  const load = async () => {
-    try {
-      setItems(await listAdvances(undefined, role.id)); // 附 已占用/剩余
-    } catch {
-      /* 静默 */
-    }
-  };
-  useEffect(() => {
-    void load(); // 首次加载
-  }, []);
+  const load = useCallback(() => listAdvances(undefined, user.employee_id), [user.employee_id]);
+  const { data, loading, error, reload } = useRecords(load);
 
   const handleCreate = async (values: {
     start_date: Dayjs;
@@ -39,7 +27,6 @@ export function AdvancePage() {
     setCreating(true);
     try {
       await createAdvance({
-        employee_id: role.id,
         direction: "travel",
         start_date: values.start_date.format("YYYY-MM-DD"),
         end_date: values.end_date.format("YYYY-MM-DD"),
@@ -48,7 +35,7 @@ export function AdvancePage() {
       });
       message.success("事前申请已创建");
       form.resetFields();
-      load();
+      reload();
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -57,66 +44,54 @@ export function AdvancePage() {
   };
 
   return (
-    <Space direction="vertical" size="large" style={{ width: "100%" }}>
-      <Card title="创建事前申请单" style={{ maxWidth: 560 }}>
+    <div className="page-stack">
+      <Card title="新建出差申请">
         <Form form={form} layout="vertical" onFinish={handleCreate} initialValues={{ estimated_amount: 2000 }}>
-          <Form.Item label="出差开始日期" name="start_date" rules={[{ required: true }]}>
-            <DatePicker style={{ width: "100%" }} disabledDate={(d) => d.isBefore(dayjs(), "day")} />
-          </Form.Item>
-          <Form.Item label="出差结束日期" name="end_date" rules={[{ required: true }]}>
-            <DatePicker style={{ width: "100%" }} />
-          </Form.Item>
-          <Form.Item label="预估金额（元）" name="estimated_amount" rules={[{ required: true }]}>
-            <InputNumber min={0} precision={2} style={{ width: "100%" }} />
-          </Form.Item>
+          <div className="advance-fields">
+            <Form.Item label="出差开始日期" name="start_date" rules={[{ required: true, message: "请选择开始日期" }]}>
+              <DatePicker placeholder="选择开始日期" disabledDate={(d) => d.isBefore(dayjs(), "day")} />
+            </Form.Item>
+            <Form.Item label="出差结束日期" name="end_date" rules={[{ required: true, message: "请选择结束日期" }]}>
+              <DatePicker placeholder="选择结束日期" />
+            </Form.Item>
+            <Form.Item label="预估金额（元）" name="estimated_amount" rules={[{ required: true, message: "请填写预估金额" }]}>
+              <InputNumber prefix="¥" min={0} precision={2} />
+            </Form.Item>
+          </div>
           <Form.Item label="出差事由" name="purpose" rules={[{ required: true, message: "请填写事由" }]}>
             <Input placeholder="如：上海客户拜访" />
           </Form.Item>
-          <Button type="primary" htmlType="submit" loading={creating} block>
-            创建申请
-          </Button>
+          <div className="form-actions">
+            <Button type="primary" icon={<PlusOutlined />} htmlType="submit" loading={creating}>创建申请</Button>
+          </div>
         </Form>
       </Card>
 
-      <Card title="我的事前申请">
-        <List
-          dataSource={items.filter((a) => a.employee_id === role.id)}
-          locale={{ emptyText: "暂无事前申请" }}
-          renderItem={(a) => {
-            const st = ADVANCE_STATUS[a.status] ?? { color: "default", label: a.status };
-            const reserved = a.reserved_amount ?? 0;
-            const remaining = a.remaining_amount ?? a.estimated_amount - reserved;
-            const over = remaining < 0;
-            return (
+      <Card title="我的事前申请" className="advance-list">
+        {error ? <Alert type="error" showIcon message={error} action={<Button onClick={reload}>重试</Button>} /> : (
+          <List
+            loading={loading}
+            dataSource={data?.filter((a) => a.employee_id === user.employee_id)}
+            locale={{ emptyText: "暂无事前申请" }}
+            renderItem={(a) => (
               <List.Item>
-                <List.Item.Meta
-                  title={
-                    <Space>
-                      <span>{a.app_id}</span>
-                      <Tag color={st.color}>{st.label}</Tag>
-                      <Tag color={over ? "red" : "green"}>
-                        {over ? `超支 ${Math.abs(remaining).toFixed(2)}` : `剩余 ¥${remaining.toFixed(2)}`}
-                      </Tag>
-                    </Space>
-                  }
-                  description={
-                    <>
-                      <span>
-                        {a.start_date} ~ {a.end_date} · 有效期至 {a.valid_until} · 预估 ¥{a.estimated_amount.toFixed(2)} ·{" "}
-                        {a.purpose}
-                      </span>
-                      <br />
-                      <span style={{ color: "#888" }}>
-                        已报（approved 占用合计）¥{reserved.toFixed(2)} —— 报销提交页可选本申请挂靠报销
-                      </span>
-                    </>
-                  }
-                />
+                <div className="advance-record">
+                  <div>
+                    <strong>{a.app_id}</strong> <StatusTag status={a.status} />
+                    <div>{a.purpose}</div>
+                    <span className="muted">{a.start_date} 至 {a.end_date} · 有效期至 {a.valid_until}</span>
+                  </div>
+                  <div className="budget">
+                    <div>预估金额<Money value={a.estimated_amount} /></div>
+                    <div>已占用<Money value={a.reserved_amount ?? 0} /></div>
+                    <div>可用余额<Money value={remainingAmount(a)} balance /></div>
+                  </div>
+                </div>
               </List.Item>
-            );
-          }}
-        />
+            )}
+          />
+        )}
       </Card>
-    </Space>
+    </div>
   );
 }
