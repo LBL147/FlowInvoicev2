@@ -1,0 +1,140 @@
+"""S01 回归，在全新批次中验证原字段、重启和原件隔离。"""
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+from urllib.parse import quote
+from uuid import uuid4
+
+from app.core.money import to_money
+from scripts.seed_demo import BATCHES, ROOT, configure_demo
+
+
+def test_default_directory():
+    """未指定批次时沿用原路径，只导入配置，不启动旧库。"""
+    subprocess.run(
+        [sys.executable, "-c", "from app.core.config import DATA_DIR, PROJECT_ROOT; "
+         "assert DATA_DIR == PROJECT_ROOT / 'data'"],
+        cwd=ROOT, env={**os.environ, "FLOWINVOICE_DATA_DIR": ""}, check=True,
+    )
+
+
+def test_legacy_sample():
+    """原版付款详情应保留真实的单级审批和摘要，供后续 D04 兼容验证。"""
+    from app.api.schemas import RequestDetail
+
+    sample = Path(__file__).parent / "fixtures" / "legacy_paid.json"
+    raw = json.loads(sample.read_text(encoding="utf-8"))
+    assert "risk_report" not in raw and "policy_version" not in raw
+    detail = RequestDetail.model_validate(raw)
+    assert detail.status == "paid" and detail.summary
+    assert to_money(detail.total_amount) == to_money("528.50")
+    assert [r["decision"] for r in detail.approval_records] == ["approve", "pay"]
+
+
+def check_batch(directory: Path, stage: str):
+    """在独立进程中启动真实 lifespan，核对本批历史单与目标单。"""
+    configure_demo(directory)
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    tickets = manifest["tickets"]
+    files = [(t["file"], (directory / "tickets" / t["file"]).read_bytes()) for t in tickets]
+    history_id = manifest["history_request_id"]
+    with TestClient(app) as client:
+        # 业务：启动时只能有本批申请，历史直报和未批准的目标单都不能占用预算。
+        advance, = client.get("/api/advances").raise_for_status().json()
+        assert advance["app_id"] == manifest["app_id"] and directory.name in advance["purpose"]
+        assert to_money(advance["estimated_amount"]) == to_money(advance["remaining_amount"]) == 1800
+        assert to_money(advance["reserved_amount"]) == 0
+        history = client.get(f"/api/requests/{history_id}").raise_for_status().json()
+        assert history["status"] == "paid" and history["advance_application"] is None
+        assert history["tickets"][0]["invoice_input"]["mode"] == "direct"
+        assert history["invoice_data"]["invoice_type"] == "打车行程单"
+        assert history["invoice_data"]["invoice_no"] == tickets[3]["invoice_no"]
+        assert to_money(history["total_amount"]) == 260
+
+        # 作用：各批复用日期流水号，核对图中的票号，防止只读业务库掩盖检查点串批。
+        graph = app.state.container.graph
+        snapshot = graph.get_state({"configurable": {"thread_id": history_id}})
+        assert snapshot.values["invoice_data"]["invoice_no"] == tickets[3]["invoice_no"]
+        rows = client.get("/api/requests").raise_for_status().json()
+        if stage == "resume":
+            target, = [r for r in rows if r["request_id"] != history_id]
+            request_id = target["request_id"]
+            snapshot = graph.get_state({"configurable": {"thread_id": request_id}})
+            assert snapshot.next == ("wait_reviewer",)
+            result = client.get(f"/api/requests/{request_id}").raise_for_status().json()
+        else:
+            assert [r["request_id"] for r in rows] == [history_id]
+            if stage == "ready":
+                return
+            # 业务：仅验证批显式关联申请，四票一次提交，保留另一批未提交。
+            result = client.post(
+                "/api/reimburse", files=[("files", file) for file in files],
+                data={"employee_id": "1001", "mode": "advance", "app_id": advance["app_id"]},
+            ).raise_for_status().json()
+            request_id = result["request_id"]
+
+        assert result["status"] == "in_review" and result["current_step"] == "review"
+        assert result["advance_application"]["app_id"] == advance["app_id"]
+        accepted = [t["invoice_data"] for t in result["tickets"]]
+        assert [t["invoice_type"] for t in accepted] == ["火车票", "机票", "酒店发票"]
+        assert [t["invoice_no"] for t in accepted] == [t["invoice_no"] for t in tickets[:3]]
+        assert all(t["date"] == manifest["date"] for t in accepted)
+        assert accepted[0]["seat_class"] == "二等座"
+        line, = accepted[2]["line_items"]
+        assert line["quantity"] == 1 and to_money(line["unit_price"]) == to_money(line["amount"]) == 450
+        rejected, = result["rejected"]
+        assert rejected["category"] == "duplicate_invoice" and rejected["invoice_no"] == tickets[3]["invoice_no"]
+        amounts = [to_money(t["amount"]) for t in accepted]
+        assert amounts == [to_money("528.50"), to_money("1021.50"), to_money("450.00")]
+        assert sum(amounts) == to_money(result["total_amount"]) == 2000
+        assert sum(amounts) + to_money(rejected["amount"]) == 2260
+        assert [c["item"] for c in result["compliance_checks"] if not c["passed"]] == [
+            "住宿单价不超标准", "报销金额未超事前申请预估金额",
+        ]
+        assert [a["id"] for a in result["approval_chain"]] == ["2001", "4001"]
+
+        # 作用：同时检查临时文件、对象副本和下载响应，覆盖被拒的中文原件。
+        for item, (name, content) in zip(result["tickets"] + [rejected], files, strict=True):
+            key = item["invoice_input"]["object_key"]
+            assert (directory / "uploads" / key).read_bytes() == content
+            assert (directory / "objects" / key).read_bytes() == content
+            response = client.get(f"/api/requests/{request_id}/originals/{key}").raise_for_status()
+            assert response.content == content and quote(name) in response.headers["content-disposition"]
+
+
+def test_batch_isolation_and_restart():
+    """同名拒绝覆盖，切换后重启能恢复正确批次的图和四票详情。"""
+    prefix = f"qa-{uuid4().hex[:10]}"
+    directories = []
+    # 业务：验证批次名中恰含模拟验真的失败标记时，四票仍按票池真实占用判重。
+    for suffix in ("INVALID-verify", "ready"):
+        name = f"{prefix}-{suffix}"
+        command = [sys.executable, "-m", "scripts.seed_demo", "--batch", name]
+        subprocess.run(command, cwd=ROOT, check=True)
+        directory = BATCHES / f"{date.today():%Y%m%d}-{name}"
+        directories.append(directory)
+        assert (directory / "checkpoints.sqlite").is_file()
+        assert (directory / "flowinvoice.db").is_file()
+
+    # 作用：重放最后一次创建命令，需在任何写入前退出。
+    verify, ready = directories
+    before = {p: p.read_bytes() for p in ready.rglob("*") if p.is_file()}
+    repeat = subprocess.run(command, cwd=ROOT, capture_output=True, env={**os.environ, "PYTHONUTF8": "1"})
+    assert repeat.returncode != 0 and "拒绝覆盖" in repeat.stderr.decode()
+    assert before == {p: p.read_bytes() for p in ready.rglob("*") if p.is_file()}
+
+    # 作用：每次使用全新的解释器，防止导入缓存或内存状态代替真正的重启。
+    ctx = multiprocessing.get_context("spawn")
+    for directory, stage in [(verify, "submit"), (ready, "ready"), (verify, "resume"), (ready, "ready")]:
+        process = ctx.Process(target=check_batch, args=(directory, stage))
+        process.start()
+        process.join()
+        assert process.exitcode == 0, (directory, stage)

@@ -13,9 +13,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # 业务：有 .env 就注入环境变量；默认不覆盖已存在的系统变量（系统变量优先）
 load_dotenv(PROJECT_ROOT / ".env")
 
-# 作用：运行期数据目录（数据库 / 上传临时文件）
-# 业务：本地 Demo 落盘于此；后续可替换为对象存储 / 独立数据库
-DATA_DIR = PROJECT_ROOT / "data"
+# 作用：在导入时确定本地数据根目录，相对路径从项目根解析，未配置时沿用 data/。
+# 业务：同批的业务库、图检查点、临时上传和原件一起切换，避免重启时混入其他批次。
+DATA_DIR = (PROJECT_ROOT / (os.environ.get("FLOWINVOICE_DATA_DIR") or "data")).resolve()
 
 # 作用：上传文件临时目录
 # 业务：Uploader 落盘后交给 OCR 工具读取

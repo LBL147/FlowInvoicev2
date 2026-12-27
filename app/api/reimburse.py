@@ -350,8 +350,8 @@ def get_original(request: Request, request_id: str, object_key: str):
         content=content,
         media_type=media_type,
         headers={
-            # RFC 5987：中文原文件名以 filename* 携带，浏览器下载保留原名
-            "Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}; filename=\"{name}\""
+            # 作用：只传 RFC 5987 编码后的原名，避免响应头再次写入中文导致 Latin-1 编码失败。
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(name, safe='')}"
         },
     )
 
