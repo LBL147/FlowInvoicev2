@@ -2,10 +2,12 @@
 # 业务：生产主库；requests 整状态 JSONB + invoices/approval_records 拆表 + 发票池唯一约束查重
 #       SqliteStorage 仅作测试/离线替身；未配置 FLOWINVOICE_PG_DSN 时容器自动走 SqliteStorage
 # 线程安全：psycopg_pool 连接池按需借用连接，跨线程不共享同一连接（FastAPI 线程 + Celery worker 共用）
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 
-from app.adapters.base import StorageProvider, is_todo_for
+from app.adapters.auth_storage import AUTH_SCHEMA, IdentityStorage
+from app.adapters.base import is_todo_for
 from app.core.json_codec import dumps as _json_dumps
 
 # 作用：psycopg / psycopg_pool 惰性导入——纯 SQLite 离线运行不强制依赖 PG 栈（同 vector_store 范式）
@@ -152,6 +154,17 @@ CREATE TABLE IF NOT EXISTS emails (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_emails_request ON emails (request_id);
+""" + AUTH_SCHEMA + """
+-- 业务：禁用时原子撤销所有会话，重新启用账号也不能复用旧凭据。
+CREATE OR REPLACE FUNCTION revoke_disabled_sessions() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE auth_sessions SET revoked_at = FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP))::bigint
+        WHERE employee_id = NEW.employee_id AND revoked_at IS NULL;
+    RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER revoke_disabled AFTER UPDATE OF enabled ON auth_accounts
+    FOR EACH ROW WHEN (OLD.enabled AND NOT NEW.enabled) EXECUTE FUNCTION revoke_disabled_sessions();
 """
 
 
@@ -166,7 +179,7 @@ def _to_float(v):
     return float(v) if isinstance(v, Decimal) else v
 
 
-class PgStorage(StorageProvider):
+class PgStorage(IdentityStorage):
     """PostgreSQL 持久化（连接池；SQL 用 psycopg3 参数占位 %s）"""
 
     def __init__(self, dsn: str):
@@ -229,34 +242,11 @@ class PgStorage(StorageProvider):
         # 作用：state 允许含 Decimal（PG NUMERIC 读回类型），序列化兜底转字符串（docs/06 §3.4）
         return Jsonb(obj, dumps=_json_dumps)
 
-    # ================= 组织架构（#27） =================
-
-    def seed_org(self, payload: dict) -> None:
-        # 作用：全量对齐组织数据（先清后插，保证与 YAML 源一致）；行少，直接重建
+    @contextmanager
+    def _identity_db(self):
+        """仅转换共享 SQL 的参数占位符，值始终由 psycopg 绑定。"""
         with self._conn() as conn:
-            conn.execute("DELETE FROM employees")
-            for emp in payload["employees"].values():
-                conn.execute(
-                    """INSERT INTO employees (id, name, dept, email, manager, grade)
-                       VALUES (%s, %s, %s, %s, %s, %s)""",
-                    (emp["id"], emp["name"], emp.get("dept"), emp.get("email"), emp.get("manager"), emp.get("grade")),
-                )
-            conn.execute("DELETE FROM approver_roles")
-            for role, emp_id in payload["roles"].items():
-                conn.execute(
-                    "INSERT INTO approver_roles (role, employee_id) VALUES (%s, %s)", (role, emp_id)
-                )
-            conn.commit()
-
-    def load_org(self) -> dict:
-        # 作用：读回组织架构（供 UserProvider 启动加载）
-        with self._conn() as conn:
-            emp_rows = conn.execute("SELECT * FROM employees").fetchall()
-            role_rows = conn.execute("SELECT * FROM approver_roles").fetchall()
-        return {
-            "employees": {r["id"]: dict(r) for r in emp_rows},
-            "roles": {r["role"]: r["employee_id"] for r in role_rows},
-        }
+            yield lambda sql, params=(): conn.execute(sql.replace("?", "%s"), params)
 
     # ================= 报销请求 =================
 

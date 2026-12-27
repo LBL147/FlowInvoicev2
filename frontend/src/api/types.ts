@@ -1,6 +1,17 @@
 // API 类型定义 —— 与后端 app/api/schemas.py 一一对应
 // 业务：类型即契约，后端 response_model 改了这里同步改（docs/07 Bug 10）
 
+/** 登录和刷新共用的身份响应。expires_at 是 Unix 秒，csrf_token 供写请求头使用。 */
+export interface SessionInfo {
+  employee_id: string;
+  name: string;
+  dept: string | null;
+  roles: string[];
+  permissions: string[];
+  expires_at: number;
+  csrf_token: string;
+}
+
 /** 流程状态 */
 export type ProcessStatus = "in_review" | "returned" | "approved" | "paid" | "voided";
 

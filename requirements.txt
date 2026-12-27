@@ -13,6 +13,7 @@ fastapi>=0.115            # REST API：报销提交 / 审批决策 / 状态查�
 uvicorn[standard]>=0.30   # ASGI 服务器
 python-multipart>=0.0.9   # 表单文件上传解析（FastAPI File/Form 依赖）
 pydantic>=2.7             # DTO 校验（FastAPI/Pydantic v2）
+argon2-cffi>=23.1         # 演示账号密码哈希与验证（Argon2id）
 
 # ---- 配置 ----
 PyYAML>=6.0               # 政策规则 YAML 加载

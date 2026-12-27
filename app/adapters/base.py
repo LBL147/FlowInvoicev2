@@ -81,12 +81,33 @@ class StorageProvider(ABC):
     # ---- 组织架构（#27 去硬编码：员工/审批角色入库） ----
     @abstractmethod
     def seed_org(self, payload: dict) -> None:
-        """幂等写组织架构（全量对齐 YAML 源；行少，先清后插重建保证一致）"""
+        """按工号同步员工档案，补齐审批角色，保留已有授权和外键引用。"""
         # payload 形态：{"employees": {id: {name/dept/email/manager/grade}}, "roles": {role: employee_id}}
 
     @abstractmethod
     def load_org(self) -> dict:
         """读回组织架构（同 seed_org payload 形态），供 UserProvider 启动加载"""
+
+    # ---- 身份与会话（时间为 UTC Unix 秒，存储层不接收明文口令或 Cookie） ----
+    @abstractmethod
+    def seed_accounts(self, accounts: dict[str, tuple[str, list[str]]]) -> None:
+        """仅为新工号创建账号和初始角色，保留已有账号的所有变更。"""
+
+    @abstractmethod
+    def get_account(self, login_name: str) -> dict | None:
+        """取登录校验所需的账号、启用状态和密码哈希。"""
+
+    @abstractmethod
+    def create_session(self, token_digest: str, employee_id: str, expires_at: int) -> None:
+        """持久化一次登录的凭据摘要和失效时间。"""
+
+    @abstractmethod
+    def get_session(self, token_digest: str, now: int) -> dict | None:
+        """读取当前有效会话的员工信息及实时角色。"""
+
+    @abstractmethod
+    def revoke_session(self, token_digest: str, now: int) -> None:
+        """注销指定会话，保留首次撤销时间。"""
 
     # ---- 事前申请 ----
     @abstractmethod

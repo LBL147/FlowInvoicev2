@@ -3,9 +3,11 @@
 import json
 import sqlite3
 import threading
+from contextlib import closing, contextmanager
 from datetime import datetime
 
-from app.adapters.base import StorageProvider, is_todo_for
+from app.adapters.auth_storage import AUTH_SCHEMA, IdentityStorage
+from app.adapters.base import is_todo_for
 from app.core.json_codec import dumps as _json_dumps
 
 # 作用：建表语句（幂等，CREATE IF NOT EXISTS）
@@ -124,6 +126,14 @@ CREATE TABLE IF NOT EXISTS approver_roles (
     role        TEXT PRIMARY KEY,
     employee_id TEXT NOT NULL
 );
+""" + AUTH_SCHEMA + """
+-- 业务：禁用时原子撤销所有会话，重新启用账号也不能复用旧凭据。
+CREATE TRIGGER IF NOT EXISTS revoke_disabled AFTER UPDATE OF enabled ON auth_accounts
+WHEN OLD.enabled AND NOT NEW.enabled
+BEGIN
+    UPDATE auth_sessions SET revoked_at = CAST(strftime('%s','now') AS INTEGER)
+        WHERE employee_id = NEW.employee_id AND revoked_at IS NULL;
+END;
 """
 
 
@@ -141,7 +151,7 @@ _EXTRA_INVOICE_COLUMNS = {
 }
 
 
-class SqliteStorage(StorageProvider):
+class SqliteStorage(IdentityStorage):
     """基于 SQLite 的持久化实现（线程安全：全局锁 + 每次操作独立连接）"""
 
     def __init__(self, db_path):
@@ -173,41 +183,15 @@ class SqliteStorage(StorageProvider):
         # 作用：每次操作新建连接，避免跨线程共享连接导致锁库
         conn = sqlite3.connect(self._db_path)
         conn.row_factory = sqlite3.Row
+        # 作用：SQLite 按连接启用外键，防止出现孤立账号、角色或会话。
+        conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    # ================= 组织架构（#27） =================
-
-    def seed_org(self, payload: dict) -> None:
-        # 作用：全量对齐组织数据（先清后插，保证与 YAML 源一致）；行少，直接重建
-        with self._lock:
-            conn = self._conn()
-            try:
-                conn.execute("DELETE FROM employees")
-                for emp in payload["employees"].values():
-                    conn.execute(
-                        "INSERT INTO employees (id, name, dept, email, manager, grade) VALUES (?, ?, ?, ?, ?, ?)",
-                        (emp["id"], emp["name"], emp.get("dept"), emp.get("email"), emp.get("manager"), emp.get("grade")),
-                    )
-                conn.execute("DELETE FROM approver_roles")
-                for role, emp_id in payload["roles"].items():
-                    conn.execute("INSERT INTO approver_roles (role, employee_id) VALUES (?, ?)", (role, emp_id))
-                conn.commit()
-            finally:
-                conn.close()
-
-    def load_org(self) -> dict:
-        # 作用：读回组织架构（供 UserProvider 启动加载）
-        with self._lock:
-            conn = self._conn()
-            try:
-                emp_rows = conn.execute("SELECT * FROM employees").fetchall()
-                role_rows = conn.execute("SELECT * FROM approver_roles").fetchall()
-            finally:
-                conn.close()
-        return {
-            "employees": {r["id"]: dict(r) for r in emp_rows},
-            "roles": {r["role"]: r["employee_id"] for r in role_rows},
-        }
+    @contextmanager
+    def _identity_db(self):
+        """账号与初始授权共用同一连接，提交或回滚后再关闭。"""
+        with self._lock, closing(self._conn()) as conn, conn:
+            yield conn.execute
 
     # ================= 报销请求 =================
 

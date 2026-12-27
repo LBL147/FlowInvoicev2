@@ -2,7 +2,24 @@
 # 业务：接口边界参数校验；只做结构约束，不写业务逻辑
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
+
+
+class LoginRequest(BaseModel):
+    """预置账号登录，口令不进入模型的可读表示。"""
+    username: str = Field(min_length=1, max_length=128)
+    password: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class SessionInfo(BaseModel):
+    """登录和刷新共用的当前身份，失效时间为 UTC Unix 秒。"""
+    employee_id: str
+    name: str
+    dept: str | None
+    roles: list[str]
+    permissions: list[str]
+    expires_at: int
+    csrf_token: str = Field(repr=False)
 
 
 class AdvanceCreate(BaseModel):

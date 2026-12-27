@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from datetime import date, timedelta
+from getpass import getpass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -14,6 +15,10 @@ BATCHES = ROOT / ".flowinvoice" / "batches"
 
 def configure_demo(directory: Path) -> None:
     """在导入 app 前选定本批 SQLite、原件和离线运行方式。"""
+    # 作用：解析符号链接和目录联接后再检查，不能让批次指向工作区的业务目录。
+    directory = directory.resolve()
+    if directory.parent != BATCHES.resolve() or directory == (ROOT / "data").resolve():
+        raise RuntimeError("拒绝启动：演示目录必须是独立批次")
     # 作用：覆盖当前进程和 .env 中的外部服务设置，不改本机配置或 OCR 缓存。
     os.environ.update(
         FLOWINVOICE_DATA_DIR=str(directory),
@@ -25,6 +30,21 @@ def configure_demo(directory: Path) -> None:
         FLOWINVOICE_LLM_API_KEY="",
         FLOWINVOICE_RAG_ENABLED="1",
     )
+    # 业务：spawn 会先导入测试模块，若配置已被间接缓存，修改环境变量无法切库。
+    # 作用：在创建容器、装配日志和启动 lifespan 前校验实际生效的全部存储路径。
+    from app.core import config
+
+    paths = (
+        (config.DB_PATH, "flowinvoice.db"),
+        (config.DB_PATH.parent / "checkpoints.sqlite", "checkpoints.sqlite"),
+        (config.UPLOAD_DIR, "uploads"),
+        (config.OBJECT_DIR, "objects"),
+        (config.LOG_DIR, "logs"),
+    )
+    is_local = not any((config.STORAGE_DSN, config.RAG_VECTOR_DSN, config.MINIO_ENDPOINT,
+                        config.ASYNC_ENABLED, config.LLM_API_KEY))
+    if not is_local or config.DATA_DIR != directory or any(path.resolve() != directory / name for path, name in paths):
+        raise RuntimeError("拒绝启动：配置与独立批次不匹配，请在新进程中先配置批次")
 
 
 def write_tickets(folder: Path, batch: str, day: str, company: str) -> list[dict]:
@@ -84,14 +104,22 @@ def write_tickets(folder: Path, batch: str, day: str, company: str) -> list[dict
     return tickets
 
 
-def seed_batch(directory: Path, today: date) -> None:
+def seed_batch(directory: Path, today: date, *, with_accounts: bool = False) -> None:
     """先建唯一的出差申请，再通过现有流程办结历史直报，保留目标单待提交。"""
+    # 作用：直接从测试调用也必须先验证配置，不能只在命令行入口做隔离。
+    configure_demo(directory)
     from app.api.service import decide, pay, start_reimbursement
     from app.container import build_container
     from app.core.config import DEMO_EMPLOYEE_ID
     from app.core.ids import new_request_id
 
     container = build_container()
+    # 业务：只在显式创建新演示批次时初始化口令，启动已有批次不需要再次提供。
+    if with_accounts:
+        from app.adapters.org import load_org_data
+
+        password = getpass("设置本批次六个模拟账号的初始口令（至少 12 个字符，不回显）：")
+        container.access.seed_demo_accounts(load_org_data()["account_roles"], password)
     # 业务：先于 FastAPI lifespan 建立覆盖当天的申请，防止自动补入 2,000 元默认申请。
     advance = container.advances.create(
         employee_id=DEMO_EMPLOYEE_ID, direction="travel", start_date=today.isoformat(),
@@ -139,8 +167,11 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--batch", help="新批次名，自动加当天日期前缀")
     action.add_argument("--serve", help="启动已有批次，填写含日期的完整目录名")
+    parser.add_argument("--with-accounts", action="store_true", help="建批时交互设置六个演示账号的初始口令")
     parser.add_argument("--port", type=int, default=8000, help="启动端口，默认 8000")
     args = parser.parse_args()
+    if args.with_accounts and args.batch is None:
+        parser.error("--with-accounts 仅用于新建批次")
     today = date.today()
     name = args.batch if args.batch is not None else args.serve
     # 作用：仅接受单段目录名，防止绝对路径或 .. 将演示数据写入其他目录。
@@ -152,8 +183,7 @@ def main() -> None:
             directory.mkdir(parents=True, exist_ok=False)
         except FileExistsError:
             parser.error(f"批次已存在，拒绝覆盖：{directory}")
-        configure_demo(directory)
-        seed_batch(directory, today)
+        seed_batch(directory, today, with_accounts=args.with_accounts)
     else:
         directory = BATCHES / name
         if not all((directory / file).is_file() for file in ("manifest.json", "flowinvoice.db", "checkpoints.sqlite")):

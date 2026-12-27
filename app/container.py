@@ -32,6 +32,7 @@ from app.core.config import (
 from app.core.uploader import Uploader
 from app.graphs.router_graph import build_router_graph
 from app.registry import MODULE_BUILDERS
+from app.shared.access import AccessService
 from app.shared.advance.service import AdvanceService
 from app.shared.policies.loader import PolicyLoader
 from app.shared.policies.rag import PolicyIndex
@@ -69,6 +70,7 @@ class Container:
         self.notify_provider = notify_provider
         self.email_provider = email_provider
         # 共享服务
+        self.access = AccessService(storage)
         self.policies = policies
         self.advances = advance_service
         self.amount_threshold = amount_threshold
