@@ -778,3 +778,191 @@ def test_cumulative_budget_evidence(client, server, api_batch):
     assert (item["reserved_amount"], item["current_amount"], item["observed"]) == ("500.00", "400.00", "900.00")
     assert (item["limit"], item["difference"], item["action"]) == ("800.00", "100.00", "comment_required")
     assert client.app.state.container.advances.reserved(app["app_id"]) == 500
+
+
+@pytest.fixture
+def similar(client, server, api_batch):
+    """复用真实 TXT 解析与鉴权，按用例指定独立商户，避免污染四票主案例。"""
+    def submit(*entries, employee="1001", parent=""):
+        files = []
+        for number, amount, seller, tax, age in entries:
+            name, raw = travel_file(api_batch, server, "S07-" + number, str(amount))["file"]
+            day = date.today() - timedelta(days=age)
+            text = raw.decode().replace(date.today().isoformat(), day.isoformat())
+            if seller:
+                text += f"\n销售方名称: {seller}\n"
+            if tax:
+                text += f"\n销售方税号: {tax}\n"
+            files.append(("files", (name, text.encode())))
+        headers = sign_in(client, server, employee)
+        data = {"mode": "direct", "parent_request_id": parent}
+        detail = client.post("/api/reimburse", headers=headers, data=data, files=files).raise_for_status().json()
+        assert detail["status"] == "in_review"
+        return detail
+
+    return submit
+
+
+def _r01(detail):
+    """检查提示计数和审批隔离，返回本组直报的 R01 项。"""
+    report = detail["risk_report"]
+    items = [i for i in report["items"] if i["rule_id"] == "R01"]
+    assert report["review_count"] == 0 and report["notice_count"] == len(items)
+    assert all(i["action"] == "notice" for i in items)
+    assert all(c["passed"] and c.get("rule_id") != "R01" for c in detail["compliance_checks"])
+    return items
+
+
+def test_similar_visibility_and_payment(client, server, similar, api_batch):
+    """旧经理和新经理分管两单，出纳可见范围随第一单批准而变化。"""
+    users = client.app.state.container.users
+    tax = "91310000ABCDEF1234"
+    first = similar(("AUTH-A", 1100, "原名客运有限公司", tax.lower(), 0))
+    assert not _r01(first)
+    with patch.dict(users.get_employee("1001"), manager="2003"):
+        second = similar(("AUTH-B", 1000, "新名交通有限公司", tax, 0))
+    a, b = first["request_id"], second["request_id"]
+    path_a, path_b = "/api/requests/" + a, "/api/requests/" + b
+    notice, = _r01(second)
+    assert notice["observed"] == "2100.00" and notice["limit"] == "2000.00" and "税号" in notice["basis"]
+    assert notice["invoice_date"] == date.today().isoformat()
+    assert [m["request_id"] for m in notice["matches"]] == [b, a]
+    assert [n["id"] for n in second["approval_chain"]] == ["2003"]
+    assert not _r01(client.get(path_a).json())
+    row = next(r for r in client.get("/api/requests").json() if r["request_id"] == b)
+    assert row["notice_count"] == 1 and a not in json.dumps(row)
+
+    reviewer = sign_in(client, server, "2003")
+    assert client.get(path_a).status_code == 404
+    response = client.post(path_b + "/decide", headers=reviewer, json={"action": "approve"}).raise_for_status()
+    assert response.json()["status"] == "approved" and a not in response.text
+    partial, = _r01(response.json())
+    assert partial["observed"] is None and partial["matches"] == notice["matches"][:1]
+    cashier = sign_in(client, server, "3001")
+    assert client.get(path_a).status_code == 404
+    paid = client.post(path_b + "/pay", headers=cashier, json={}).raise_for_status()
+    assert a not in paid.text and paid.json()["status"] == "paid" and paid.json()["total_amount"] == 1000
+    assert _r01(paid.json()) == [partial]
+    reviewer = sign_in(client, server, "2001")
+    assert client.get(path_b).status_code == 404
+    client.post(path_a + "/decide", headers=reviewer, json={"action": "approve"}).raise_for_status()
+    sign_in(client, server, "3001")
+    full = client.get(path_b).raise_for_status()
+    assert _r01(full.json()) == [notice] and not _r01(client.get(path_a).json())
+    for sample in (paid, full):
+        assert not any(key in sample.text for key in ("file_path", "object_key", "file_key", "csrf", "password",
+                                                      "cookie", str(api_batch), "原名客运", '"2001"'))
+    with (api_batch / "similar-evidence.json").open("x", encoding="utf-8") as output:
+        json.dump({"cashier_before": partial, "cashier_after": notice}, output, ensure_ascii=False, indent=2)
+    # 业务：下一单能合并已付及已批准两单，不把前一张报告里嵌套的金额再累加。
+    third = similar(("AUTH-C", 100, "", tax, 0))
+    combined, = _r01(third)
+    assert combined["observed"] == "2200.00" and len(combined["matches"]) == 3
+
+
+@pytest.mark.parametrize("case", ["employee", "seller", "day", "conflict", "missing", "generic", "masked",
+                                  "current-limit", "history-limit", "released", "below"])
+def test_similar_exclusions(similar, client, case):
+    """各组只改变一个必要条件。混合票的整单门槛与匹配子集分别判定。"""
+    name = f"星河{case}交通有限公司"
+    if case in {"missing", "generic", "masked"}:
+        name = {"missing": "", "generic": "出租车", "masked": "上海***有限公司"}[case]
+    tax = "91310000ABCDEF2234" if case == "conflict" else ""
+    other = (case + "-O", 900, "其他" + name, "", 0)
+    first = similar((case + "-A", 1100, name, tax, 0), *([other] if case == "history-limit" else []))
+    assert not _r01(first)
+    if case == "released":
+        client.app.state.container.storage.release_invoice(first["request_id"])
+    entry = (case + "-B", "899.99" if case == "below" else 1100,
+             "不同" + name if case == "seller" else name, "91310000ABCDEF2235" if tax else "", int(case == "day"))
+    second = similar(entry, *([other] if case == "current-limit" else []),
+                     employee="1002" if case == "employee" else "1001")
+    assert not _r01(second)
+    if case == "day":
+        assert first["invoice_data"]["date"] != second["invoice_data"]["date"]
+    if case == "conflict":
+        # 业务：同名两种税号，缺税号的第三单不能把两家商户连接起来。
+        assert not _r01(similar(("AMBIG", 1000, name, "", 0)))
+
+
+def test_similar_grouping(similar):
+    """同单多票只算一单，剔除拒收及其他商户、日期后，匹配金额刚好踩线。"""
+    name = "星河（上海）出行有限公司"
+    tax = "91310000ABCDEF3234"
+    duplicate = ("GROUP-A", "500.01", name, tax, 0)
+    first = similar(duplicate, ("GROUP-B", "399.99", name, tax, 0), ("GROUP-C", 600, name, tax, 1))
+    assert first["total_amount"] == 1500 and not _r01(first)
+    normalized = "星 河(上海)出行有限公司"
+    second = similar(("GROUP-D", 600, normalized, "", 0), duplicate, ("GROUP-E", 500, normalized, "", 0),
+                     ("GROUP-F", 300, "另一家运输有限公司", "", 0))
+    assert second["total_amount"] == 1400 and len(second["rejected"]) == 1
+    item, = _r01(second)
+    assert item["observed"] == "2000.00" and "规范全名" in item["basis"]
+    own, history = item["matches"]
+    assert (own["amount"], history["amount"]) == ("1100.00", "900.00")
+    assert own["tickets"] == [{"ticket_ref": second["request_id"] + "#1", "amount": "600.00"},
+                              {"ticket_ref": second["request_id"] + "#3", "amount": "500.00"}]
+    assert [t["amount"] for t in history["tickets"]] == ["500.01", "399.99"]
+
+
+def test_similar_single_and_mixed(similar):
+    """同单两张合计达门槛不提示，跨单合计达门槛但同商户仅 1,900 也不提示。"""
+    name = "星洲客运有限公司"
+    single = similar(("ONE-A", 1000, name, "", 0), ("ONE-B", 1000, name, "", 0))
+    assert len(single["tickets"]) == 2 and not _r01(single)
+    first = similar(("MIX-A", 900, name, "", 0), ("MIX-B", 500, "星洲铁路有限公司", "", 0))
+    assert not _r01(first)
+    second = similar(("MIX-C", 1000, name, "", 0))
+    assert not _r01(second)
+
+
+def test_similar_legacy_and_policy(similar, client):
+    """历史单票缺整单字段时回退票面，不伪造引用。临时调低规则门槛检验快照。"""
+    container = client.app.state.container
+    storage = container.storage
+    name = "清源铁路有限公司"
+    day = date.today().isoformat()
+    for status in ("paid", "returned", "voided"):
+        rid = "S07-LEGACY-" + status
+        invoice = {"invoice_no": rid + "-01", "date": day, "amount": 900, "seller_name": name}
+        state = {"request_id": rid, "process_status": status, "invoice_input": {"employee_id": "1001"},
+                 "invoice_data": invoice}
+        storage.upsert_request(rid, state, status, "done")
+        # 作用：故意保留退回、作废的残留活动索引，验证主单状态单独生效。
+        assert storage.add_invoice({**invoice, "request_id": rid})
+    assert storage.active_invoice_history("1001", day, "S07-LEGACY-paid") == [
+        row for row in storage.active_invoice_history("1001", day, "")
+        if row["request_id"] != "S07-LEGACY-paid"
+    ]
+    with patch.dict(container.policies.load("travel"), similarity_threshold=1800):
+        current = similar(("OLD-C", 900, name, "", 0))
+    saved = client.get("/api/requests/" + current["request_id"]).raise_for_status().json()
+    item, = _r01(saved)
+    assert item["observed"] == item["limit"] == saved["risk_report"]["policy"]["similarity_threshold"] == "1800.00"
+    assert item["matches"][1] == {"request_id": "S07-LEGACY-paid", "amount": "900.00",
+                                  "tickets": [{"ticket_ref": None, "amount": "900.00"}]}
+    assert "risk_report" not in storage.get_request("S07-LEGACY-paid")
+
+
+@pytest.mark.parametrize("action", ["return", "void"])
+def test_similar_resubmit(client, server, similar, action):
+    """仅本测试让小额进入终审，确保作废反例不会被整单金额先行排除。"""
+    container = client.app.state.container
+    policy = container.policies.load("travel")
+    entry = (action + "-SAME", 1100, action + "远航出行有限公司", "", 0)
+    override = {"approval_rules": [{"chain": ["直属上级", "总经理"]}]} if action == "void" else {}
+    with patch.dict(policy, override):
+        first = similar(entry)
+    rid = first["request_id"]
+    path = "/api/requests/" + rid + "/decide"
+    actor = sign_in(client, server, "2001")
+    if action == "void":
+        assert client.post(path, headers=actor, json={"action": "approve"}).json()["current_step"] == "leader_decision"
+        actor = sign_in(client, server, "4001")
+    result = client.post(path, headers=actor, json={"action": action, "comment": "补正"}).raise_for_status().json()
+    assert result["status"] == ("returned" if action == "return" else "voided")
+    assert container.storage.find_invoice("S07-" + entry[0]) is None
+    retry = similar(entry, parent=rid)
+    assert retry["parent_request_id"] == rid != retry["request_id"] and not _r01(retry)
+    next_item, = _r01(similar((action + "-NEXT", 1000, entry[2], "", 0)))
+    assert next_item["observed"] == "2100.00" and rid not in json.dumps(next_item)

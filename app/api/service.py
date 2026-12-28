@@ -466,7 +466,9 @@ def request_view(container: Container, state: dict, user: Principal) -> dict:
         "advance_application": advance,
         "compliance_checks": clean.get("compliance_checks"),
         "policy_version": clean.get("policy_version"),
-        "risk_report": clean.get("risk_report"),
+        "risk_report": container.access.visible_risk_report(
+            user, clean, resolve=lambda row: _live_state(container, row["request_id"], row),
+        ),
         "policy_basis": clean.get("policy_basis"),
         "approval_chain": chain,
         "return_reason": clean.get("return_reason"),

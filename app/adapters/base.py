@@ -214,6 +214,10 @@ class StorageProvider(ABC):
         """按票号查占用中的发票（查重命中返回占用行）"""
 
     @abstractmethod
+    def active_invoice_history(self, employee_id: str, day: str, exclude_id: str) -> list[dict]:
+        """同员工同日的历史活动票，带整单有效金额和可选票据引用，供跨单核对。"""
+
+    @abstractmethod
     def find_invoice_items(self, invoice_no: str) -> list:
         """按票号查明细行（invoice_items 子表，一对多；为三单匹配/抵扣台账留位，docs/04 §3.1）"""
 

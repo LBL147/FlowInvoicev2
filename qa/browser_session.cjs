@@ -1,4 +1,4 @@
-// S06 真实浏览器验收。node qa/browser_session.cjs <前端构建目录或 --dev> [--approval]。
+// S07 真实浏览器验收。node qa/browser_session.cjs <前端构建目录或 --dev> [--approval | --similar]。
 const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
@@ -109,6 +109,66 @@ async function verify(browser, directory, output) {
     await page.locator(".ant-select-selector").click();
     await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
   };
+  if (process.argv.includes("--similar")) {
+    // 业务：B06 独占新批，换票号和销方，保持日期、员工一致。
+    const rail = manifest.tickets[0];
+    const source = fs.readFileSync(path.join(directory, "tickets", rail.file), "utf8");
+    const ids = [];
+    for (const [suffix, amount, seller, count] of [
+      ["A", "1100", "远行客运有限公司", 0],
+      ["B", "1000", "远行客运有限公司", 1],
+      ["C", "1000", "山海客运有限公司", 0],
+    ]) {
+      step = "B06 提交 " + suffix;
+      if (ids.length) await checkStatus("/api/auth/me", 200, () => page.reload());
+      const raw = source.replace(rail.invoice_no, "S07-" + suffix).replace("528.50", amount + ".00");
+      await page.locator('input[type="file"]').setInputFiles({
+        name: suffix + ".txt", mimeType: "text/plain", buffer: Buffer.from(raw + "\n销售方名称: " + seller + "\n"),
+      });
+      await page.getByText("直接报销（未做事前申请）").click();
+      await page.locator("#declared_amount").fill(amount);
+      const item = await (await checkStatus("/api/reimburse", 200, submit)).json();
+      ids.push(item.request_id);
+      assert.equal(item.total_amount, Number(amount));
+      assert.deepEqual(item.approval_chain.map((node) => node.id), ["2001"]);
+      const report = item.risk_report;
+      assert.deepEqual([report.review_count, report.notice_count], [0, count]);
+      const evidence = page.locator(".request-detail .risk-evidence");
+      await evidence.waitFor();
+      assert.equal(await evidence.getByText(/R01 整单/).count(), count);
+      if (count) {
+        const notice = report.items.find((i) => i.rule_id === "R01");
+        assert.deepEqual([notice.observed, notice.limit], ["2100.00", "2000.00"]);
+        assert.deepEqual(notice.matches.map((m) => m.request_id), [ids[1], ids[0]]);
+        assert.ok((await evidence.innerText()).includes("关联单 " + ids[0]));
+        assert.ok((await evidence.innerText()).includes("2,100.00"));
+        results.notice = notice;
+      }
+      await evidence.evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await shot("B06-" + suffix);
+      passed("B06 " + seller + " " + amount + " 元，提示 " + count + " 项");
+    }
+    results.ids = ids;
+    assert.equal((await (await get("/api/requests/" + ids[0])).json()).risk_report.notice_count, 0);
+    await logout();
+    await login("2001", ["审批中心"]);
+    step = "B06 空意见批准";
+    await page.getByRole("row").filter({ hasText: ids[1] }).getByRole("button", { name: "查看并处理" }).click();
+    const modal = page.locator(".ant-modal");
+    await modal.getByText(/建议核对相似报销/).waitFor();
+    assert.equal(await modal.locator("textarea").inputValue(), "");
+    await shot("B06-review");
+    const response = await checkStatus("/api/requests/" + ids[1] + "/decide", 200, () => button(/批\s*准/).click());
+    const approved = await response.json();
+    assert.equal(approved.status, "approved");
+    assert.equal(approved.total_amount, 1000);
+    await modal.waitFor({ state: "hidden" });
+    await logout();
+    passed("首单未回填，第二单仅 R01，直属经理空意见批准 1,000 元");
+    assert.deepEqual(errors, []);
+    fs.writeFileSync(path.join(output, "checks.json"), JSON.stringify(results, null, 2) + "\n", { flag: "wx" });
+    return;
+  }
   // 业务：主案例独占新批次，保留原有分两单的 S03/S04 回归路径。
   if (process.argv.includes("--approval")) {
     const read = async (url) => {
@@ -674,7 +734,7 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = "s06-browser-" + randomBytes(5).toString("hex");
+  const name = "s07-browser-" + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
   const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts"],
@@ -684,7 +744,7 @@ async function main() {
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve("output/playwright/s06");
+  const evidence = path.resolve("output/playwright/s07");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。

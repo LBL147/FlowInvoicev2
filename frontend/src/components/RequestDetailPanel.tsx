@@ -51,7 +51,25 @@ function TicketSource({ ticket }: { ticket: TicketEvidence }) {
 }
 
 /** 只格式化后端结构化结果，两个维度的差额分别展示。 */
-function RiskValues({ item }: { item: RiskItem }) {
+function RiskValues({ item, requestId }: { item: RiskItem; requestId: string }) {
+  if (item.rule_id === "R01" && item.limit != null) return (
+    <>
+      相似报销 · 门槛 <Money value={Number(item.limit)} />
+      {item.observed == null ? " · 仅展示有权查看的记录" : <>，同日累计 <Money value={Number(item.observed)} /></>}
+      {item.matches?.map((match) => (
+        <div key={match.request_id}>
+          {match.request_id === requestId ? "本单" : "关联单 " + match.request_id}
+          {" · "}<Money value={Number(match.amount)} />
+          {match.tickets.map((ticket, index) => (
+            <span key={ticket.ticket_ref ?? index}>
+              {" · "}{ticket.ticket_ref ? "第 " + ticket.ticket_ref.split("#")[1] + " 张" : "旧票"}
+              {match.tickets.length > 1 && <> <Money value={Number(ticket.amount)} /></>}
+            </span>
+          ))}
+        </div>
+      ))}
+    </>
+  );
   if (item.action === "not_applicable" || item.observed == null || item.limit == null) return null;
   if (item.rule_id === "T02") return <>高铁 {item.observed}，可报至 {item.limit}</>;
   if (item.rule_id === "R02") return (
@@ -157,7 +175,7 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
               <div>
                 {item.action === "not_applicable" ? <Tag>不适用</Tag> : <StatusTag status={item.action} />}
                 <b>{item.rule_id} {item.upload_index ? "第 " + item.upload_index + " 张" : "整单"}</b>{" "}
-                <RiskValues item={item} />
+                <RiskValues item={item} requestId={detail.request_id} />
                 <div>{item.app_id && item.app_id + " · "}{item.basis} · {item.clause_ref}</div>
                 {["comment_required", "notice"].includes(item.action) && <div>{item.suggestion}</div>}
               </div>

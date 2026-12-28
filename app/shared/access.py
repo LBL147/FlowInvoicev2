@@ -158,6 +158,31 @@ class AccessService:
             state = resolve(state)
         return state if state and can_read_request(user, state) else None
 
+    def visible_risk_report(self, user: Principal, state: dict, resolve: Callable[[dict], dict]) -> dict | None:
+        """按本次查看人的实时权限投影关联证据，不改写提交快照或补算旧单。"""
+        report = state.get("risk_report")
+        if not report:
+            return None
+        employee = state["invoice_input"]["employee_id"]
+        visible = {state["request_id"]: True}  # 作用：调用方已验证本单。
+        items = []
+        for item in report["items"]:
+            if item["rule_id"] != "R01":
+                items.append(item)
+                continue
+            matches = []
+            for match in item["matches"]:
+                rid = match["request_id"]
+                if rid not in visible:
+                    related = self.get_visible_request(user, rid, resolve=resolve)
+                    visible[rid] = bool(related and (related.get("invoice_input") or {}).get("employee_id") == employee)
+                if visible[rid]:
+                    matches.append(match)
+            # 业务：隐去不可见单的整组引用，同时隐去累计值，避免反推其金额。
+            complete = len(matches) == len(item["matches"])
+            items.append({**item, "matches": matches, "observed": item["observed"] if complete else None})
+        return {**report, "items": items}
+
     def check_parent(self, user: Principal, parent_id: str) -> None:
         """重提只接受本人的退回单或作废单，先验归属再说明状态。"""
         parent = self.get_visible_request(user, parent_id)

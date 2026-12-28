@@ -42,6 +42,19 @@ class PayRequest(BaseModel):
     comment: str = Field(default="", description="打款备注（如转账流水号）")
 
 
+class MatchedTicket(BaseModel):
+    """仅返回入审票面和单内引用，旧票无引用时留空。"""
+    ticket_ref: str | None
+    amount: str
+
+
+class MatchedRequest(BaseModel):
+    """已授权单据在该商户当日的金额小计。"""
+    request_id: str
+    amount: str
+    tickets: list[MatchedTicket]
+
+
 class RiskItem(BaseModel):
     """金额证据按元保留两位小数，席别为原文，比例为小数串。"""
     rule_id: str
@@ -64,6 +77,8 @@ class RiskItem(BaseModel):
     current_amount: str | None = None
     face_amount: str | None = None
     ratio: str | None = None
+    invoice_date: str | None = None
+    matches: list[MatchedRequest] | None = None
 
 
 class RiskReport(BaseModel):

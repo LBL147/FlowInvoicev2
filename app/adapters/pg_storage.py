@@ -616,6 +616,28 @@ class PgStorage(IdentityStorage):
             )
             conn.commit()
 
+    def active_invoice_history(self, employee_id: str, day: str, exclude_id: str) -> list[dict]:
+        """与 SQLite 同口径，JSONB 仅展开入审票，保留上传顺序。"""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """SELECT i.request_id, i.seller_tax_no, i.seller_name, i.amount,
+                          COALESCE(r.state_json->>'total_amount',
+                                   r.state_json#>>'{invoice_data,amount}') AS request_total,
+                          t.value->>'ticket_ref' AS ticket_ref
+                   FROM invoices i JOIN requests r ON i.request_id = r.request_id
+                   LEFT JOIN LATERAL jsonb_array_elements(NULLIF(r.state_json->'tickets', 'null'::jsonb))
+                       WITH ORDINALITY AS t(value, pos) ON true
+                   WHERE i.status = 'active' AND i.date = %s AND i.request_id <> %s
+                     AND r.status IN ('in_review', 'approved', 'paid')
+                     AND r.state_json#>>'{invoice_input,employee_id}' = %s
+                     AND i.invoice_no = CASE WHEN t.value IS NULL
+                         THEN r.state_json#>>'{invoice_data,invoice_no}'
+                         ELSE t.value#>>'{invoice_data,invoice_no}' END
+                   ORDER BY i.request_id, t.pos""",
+                (day, exclude_id, employee_id),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def find_invoice_items(self, invoice_no: str) -> list:
         with self._conn() as conn:
             rows = conn.execute(

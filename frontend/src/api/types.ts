@@ -116,6 +116,12 @@ export interface RiskItem {
   current_amount?: string | null;
   face_amount?: string | null;
   ratio?: string | null;
+  invoice_date?: string | null;
+  matches?: {
+    request_id: string;
+    amount: string;
+    tickets: { ticket_ref: string | null; amount: string }[];
+  }[] | null;
 }
 
 export interface RiskReport {
@@ -133,6 +139,7 @@ export interface RiskReport {
     rail_seat_classes: string[];
     invoice_reimburse_deadline_days: number;
     amount_diff_threshold: string;
+    similarity_threshold?: string;
   };
 }
 

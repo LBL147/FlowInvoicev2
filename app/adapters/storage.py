@@ -619,6 +619,31 @@ class SqliteStorage(IdentityStorage):
             finally:
                 conn.close()
 
+    def active_invoice_history(self, employee_id: str, day: str, exclude_id: str) -> list[dict]:
+        """仅取仍在池中且属于入审集合的票。旧单没有 tickets 时核对单票镜像。"""
+        with self._lock:
+            conn = self._conn()
+            try:
+                rows = conn.execute(
+                    """SELECT i.request_id, i.seller_tax_no, i.seller_name, i.amount,
+                              COALESCE(json_extract(r.state_json, '$.total_amount'),
+                                       json_extract(r.state_json, '$.invoice_data.amount')) AS request_total,
+                              json_extract(t.value, '$.ticket_ref') AS ticket_ref
+                       FROM invoices i JOIN requests r ON i.request_id = r.request_id
+                       LEFT JOIN json_each(r.state_json, '$.tickets') t ON true
+                       WHERE i.status = 'active' AND i.date = ? AND i.request_id <> ?
+                         AND r.status IN ('in_review', 'approved', 'paid')
+                         AND json_extract(r.state_json, '$.invoice_input.employee_id') = ?
+                         AND i.invoice_no = CASE WHEN t.value IS NULL
+                             THEN json_extract(r.state_json, '$.invoice_data.invoice_no')
+                             ELSE json_extract(t.value, '$.invoice_data.invoice_no') END
+                       ORDER BY i.request_id, t.key""",
+                    (day, exclude_id, employee_id),
+                ).fetchall()
+                return [dict(row) for row in rows]
+            finally:
+                conn.close()
+
     def find_invoice_items(self, invoice_no: str) -> list:
         with self._lock:
             conn = self._conn()

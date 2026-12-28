@@ -1,0 +1,82 @@
+{
+  "cashier_before": {
+    "rule_id": "R01",
+    "scope": "request",
+    "action": "notice",
+    "basis": "同一员工，开票日 2026-12-28，销售方按税号匹配，各单有效总额均低于门槛",
+    "clause_ref": "差旅演示补充条款:相似报销提示",
+    "ticket_ref": null,
+    "upload_index": null,
+    "observed": null,
+    "limit": "2000.00",
+    "difference": null,
+    "suggestion": "建议核对相似报销，可正常审批，无需为此填写批注。",
+    "line_index": null,
+    "nights": null,
+    "estimated": null,
+    "grade": null,
+    "app_id": null,
+    "reserved_amount": null,
+    "current_amount": null,
+    "face_amount": null,
+    "ratio": null,
+    "invoice_date": "2026-12-28",
+    "matches": [
+      {
+        "request_id": "REIM20261228-036",
+        "amount": "1000.00",
+        "tickets": [
+          {
+            "ticket_ref": "REIM20261228-036#1",
+            "amount": "1000.00"
+          }
+        ]
+      }
+    ]
+  },
+  "cashier_after": {
+    "rule_id": "R01",
+    "scope": "request",
+    "action": "notice",
+    "basis": "同一员工，开票日 2026-12-28，销售方按税号匹配，各单有效总额均低于门槛",
+    "clause_ref": "差旅演示补充条款:相似报销提示",
+    "ticket_ref": null,
+    "upload_index": null,
+    "observed": "2100.00",
+    "limit": "2000.00",
+    "difference": null,
+    "suggestion": "建议核对相似报销，可正常审批，无需为此填写批注。",
+    "line_index": null,
+    "nights": null,
+    "estimated": null,
+    "grade": null,
+    "app_id": null,
+    "reserved_amount": null,
+    "current_amount": null,
+    "face_amount": null,
+    "ratio": null,
+    "invoice_date": "2026-12-28",
+    "matches": [
+      {
+        "request_id": "REIM20261228-036",
+        "amount": "1000.00",
+        "tickets": [
+          {
+            "ticket_ref": "REIM20261228-036#1",
+            "amount": "1000.00"
+          }
+        ]
+      },
+      {
+        "request_id": "REIM20261228-035",
+        "amount": "1100.00",
+        "tickets": [
+          {
+            "ticket_ref": "REIM20261228-035#1",
+            "amount": "1100.00"
+          }
+        ]
+      }
+    ]
+  }
+}

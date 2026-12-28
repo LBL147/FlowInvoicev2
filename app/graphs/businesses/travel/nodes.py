@@ -233,7 +233,8 @@ def build_travel_nodes(container):
             "rail_seat_classes", "grade_max_rail_seat", "invoice_reimburse_deadline_days",
         )}
         snapshot["amount_diff_threshold"] = str(container.amount_threshold)
-        report = build_risk_report(state, snapshot)
+        snapshot["similarity_threshold"] = f"{to_money(policy['similarity_threshold']):.2f}"
+        report = build_risk_report(state, snapshot, container.storage)
         if not state.get("advance_application"):
             report["items"].append({
                 "rule_id": "BUD01", "scope": "request", "action": "not_applicable",
