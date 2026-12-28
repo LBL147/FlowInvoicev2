@@ -2,6 +2,7 @@
 # 业务：生产主库；requests 整状态 JSONB + invoices/approval_records 拆表 + 发票池唯一约束查重
 #       SqliteStorage 仅作测试/离线替身；未配置 FLOWINVOICE_PG_DSN 时容器自动走 SqliteStorage
 # 线程安全：psycopg_pool 连接池按需借用连接，跨线程不共享同一连接（FastAPI 线程 + Celery worker 共用）
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -250,7 +251,10 @@ class PgStorage(IdentityStorage):
 
     # ================= 报销请求 =================
 
-    def upsert_request(self, request_id: str, state: dict, status: str, current_step: str) -> None:
+    def upsert_request(
+        self, request_id: str, state: dict, status: str, current_step: str, *, record: dict | None = None,
+    ) -> None:
+        """保存请求状态，可在同一事务内追加操作记录，避免付款只落一半。"""
         with self._conn() as conn:
             conn.execute(
                 """INSERT INTO requests (request_id, state_json, status, current_step, created_at, updated_at)
@@ -262,6 +266,8 @@ class PgStorage(IdentityStorage):
                      updated_at = EXCLUDED.updated_at""",
                 (request_id, self._jsonb(state), status, current_step, _now(), _now()),
             )
+            if record is not None:
+                self._insert_approval_record(conn, request_id, record)
             conn.commit()
 
     def get_request(self, request_id: str) -> dict | None:
@@ -277,12 +283,15 @@ class PgStorage(IdentityStorage):
         *,
         employee_id: str | None = None,
         approver_id: str | None = None,
+        visible: Callable[[dict], bool] | None = None,
+        resolve: Callable[[dict], dict] | None = None,
+        actions: Callable[[dict], list[str]] | None = None,
     ) -> list[dict]:
         # 业务：#70 数据隔离——employee_id="我的单据"；approver_id="我的待办"（按当前步骤审批人过滤）
         with self._conn() as conn:
             sql = "SELECT * FROM requests"
             params: tuple = ()
-            if status:
+            if status and resolve is None:
                 sql += " WHERE status = %s"
                 params = (status,)
             sql += " ORDER BY created_at DESC"
@@ -290,15 +299,28 @@ class PgStorage(IdentityStorage):
         summaries = []
         for row in rows:
             state = row["state_json"]
+            # 作用：在途检查点可能领先于行，先投影，再按同一状态做筛选和授权。
+            if resolve is not None:
+                state = resolve(state)
+                if status and state.get("process_status") != status:
+                    continue
+            if visible is not None and not visible(state):
+                continue
             invoice = state.get("invoice_data") or {}
             summary = {
                 "request_id": row["request_id"],
-                "status": row["status"],
-                "current_step": row["current_step"],
+                "status": state.get("process_status", row["status"]),
+                "current_step": state.get("current_step", row["current_step"]),
                 "business_type": state.get("business_type", ""),
                 # #A 多票批：金额列 = Σ 被接受票面（total_amount）；旧单（无该键）回退单票 invoice_data.amount
                 "amount": state.get("total_amount") if state.get("total_amount") is not None else invoice.get("amount"),
                 "employee_id": state.get("invoice_input", {}).get("employee_id", ""),
+                "employee_dept_snapshot": state.get("employee_dept_snapshot"),
+                # 作用：只投影已保存的计数。历史单缺失与新单零风险分开。
+                "policy_version": state.get("policy_version"),
+                "review_count": (state.get("risk_report") or {}).get("review_count"),
+                "notice_count": (state.get("risk_report") or {}).get("notice_count"),
+                "rejected_count": len(state["rejected"]) if state.get("rejected") is not None else None,
                 "created_at": row["created_at"].isoformat(),
                 "updated_at": row["updated_at"].isoformat(),
             }
@@ -306,6 +328,8 @@ class PgStorage(IdentityStorage):
                 continue
             if approver_id and not is_todo_for(state, approver_id):
                 continue
+            if actions is not None:
+                summary["allowed_actions"] = actions(state)
             summaries.append(summary)
         return summaries
 
@@ -514,16 +538,17 @@ class PgStorage(IdentityStorage):
             conn.commit()
             return cur.rowcount
 
-    def requeue_submission(self, request_id: str) -> None:
+    def requeue_submission(self, request_id: str, *, expected_status: str) -> bool:
         # 作用：failed|processing → pending（错误清空、计数归零）；单行全量复位，供 retry/周期回收
         with self._conn() as conn:
-            conn.execute(
+            cur = conn.execute(
                 """UPDATE submissions
                    SET status = 'pending', error = NULL, attempts = 0, updated_at = %s
-                   WHERE request_id = %s""",
-                (_now(), request_id),
+                   WHERE request_id = %s AND status = %s""",
+                (_now(), request_id, expected_status),
             )
             conn.commit()
+            return cur.rowcount == 1
 
     def claim_submission(self, request_id: str) -> bool:
         # 作用：WHERE status='pending' 原子领取；RETURNING 有行=领取成功（重复投递/并发 worker 幂等）
@@ -612,21 +637,26 @@ class PgStorage(IdentityStorage):
 
     # ================= 审批记录（审计） =================
 
+    @staticmethod
+    def _insert_approval_record(conn, request_id: str, record: dict) -> None:
+        """复用调用方事务，审批节点和付款确认共用留痕字段。"""
+        conn.execute(
+            """INSERT INTO approval_records (request_id, role, decision, actor, comment, time)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (
+                request_id,
+                record.get("role", ""),
+                record.get("decision", ""),
+                record.get("actor", ""),
+                record.get("comment", ""),
+                record.get("time", _now()),
+            ),
+        )
+
     def add_approval_record(self, request_id: str, record: dict) -> None:
+        """审批节点单独追加一条决策。"""
         with self._conn() as conn:
-            conn.execute(
-                """INSERT INTO approval_records (request_id, role, decision, actor, comment, time)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
-                (
-                    request_id,
-                    record.get("role", ""),
-                    record.get("decision", ""),
-                    record.get("actor", ""),
-                    record.get("comment", ""),
-                    record.get("time", _now()),
-                ),
-            )
-            conn.commit()
+            self._insert_approval_record(conn, request_id, record)
 
     def list_approval_records(self, request_id: str) -> list[dict]:
         with self._conn() as conn:

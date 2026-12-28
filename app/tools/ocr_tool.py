@@ -323,6 +323,7 @@ class XmlInvoiceParser:
         data["has_signature"] = any(_local(el.tag) == "Signature" for el in root.iter())
         data["line_items"] = line_items
         data["source"] = "xml"
+        data["method"] = "xml"
         return data
 
     def _parse_rail(self, root) -> dict:
@@ -367,6 +368,7 @@ class XmlInvoiceParser:
         data["has_signature"] = any(_local(el.tag) == "Signature" for el in root.iter())
         data["line_items"] = []
         data["source"] = "xml"
+        data["method"] = "xml"
         return data
 
     @staticmethod
@@ -503,7 +505,7 @@ class PdfInvoiceParser:
                 if page_text.strip():
                     lines.append(page_text)
             if lines:
-                return {**TextInvoiceParser().parse_text("\n".join(lines)), "source": "pdf"}
+                return {**TextInvoiceParser().parse_text("\n".join(lines)), "source": "pdf", "method": "ocr"}
         raise OcrFailedError("PDF 无可抽取文本（扫描件需安装图片识别组件 PaddleOCR）")
 
 
@@ -535,7 +537,7 @@ class TextInvoiceParser:
     def parse_text(self, text: str) -> dict:
         """对已解码文本抽字段（OFD/PDF/OCR 复用同一抽取逻辑）"""
         try:
-            return self._parse_regex(text)
+            return {**self._parse_regex(text), "method": "regex"}
         except OcrFailedError:
             if self._llm is None:
                 raise
@@ -543,6 +545,7 @@ class TextInvoiceParser:
             if data is None:  # LLM 不可用 → 保留正则的具体报错（提示缺哪个字段）
                 raise
             # LLM 兜底同样补齐扩展字段默认值，保证下游 add_invoice/契约一致
+            data["method"] = "llm"
             data.setdefault("line_items", [])
             data.setdefault("has_signature", False)
             for k in _EXT_FIELD_ALIASES:
@@ -641,7 +644,7 @@ class OcrImageParser:
                 pass
         if not text or not text.strip():
             raise OcrFailedError("图片未能识别出票面文本，请更换更清晰的图片")
-        return {**TextInvoiceParser().parse_text(text), "source": "ocr"}
+        return {**TextInvoiceParser().parse_text(text), "source": "ocr", "method": "ocr"}
 
 
 # ================= OCR Provider（PaddleOCR 本地识别，惰性加载） =================
@@ -683,7 +686,7 @@ class PaddleOcrProvider:
         try:
             result = self._engine.predict(image_path)
         except Exception as exc:
-            raise OcrFailedError(f"图片识别失败: {exc}") from exc
+            raise OcrFailedError("图片识别失败，请核对图片格式与清晰度") from exc
         rows: list[tuple[float, float, str]] = []  # (y, x, text)
         for res in result:
             data = getattr(res, "json", None)

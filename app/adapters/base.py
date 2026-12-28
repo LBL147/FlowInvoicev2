@@ -1,12 +1,15 @@
 # app/adapters/base.py —— 外部系统接口抽象（依赖倒置）
 # 业务：上层（tools/图）只依赖接口不依赖具体实现；真实 OA/费控/邮件网关实现即可无缝替换（docs/01 §6）
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 
 def is_todo_for(state: dict, actor: str) -> bool:
     """待办判定（#70 数据隔离）：单据当前步骤的审批人 == actor，才算该角色的待办"""
     # 业务：review 步 = 审批链链首（直属上级）；leader_decision 步 = 链尾（总经理/最终决策人）；
     #       审批人之外的角色（如报销人本人、出纳）看不到这单的"待办"
+    if state.get("process_status") != "in_review":
+        return False
     chain = state.get("approval_chain") or []
     step = state.get("current_step")
     if step == "review" and chain and chain[0].get("id") == actor:
@@ -61,8 +64,10 @@ class StorageProvider(ABC):
 
     # ---- 报销请求 ----
     @abstractmethod
-    def upsert_request(self, request_id: str, state: dict, status: str, current_step: str) -> None:
-        """保存或更新一条报销请求（state 整体持久化）"""
+    def upsert_request(
+        self, request_id: str, state: dict, status: str, current_step: str, *, record: dict | None = None,
+    ) -> None:
+        """保存请求状态，可在同一事务内追加操作记录，避免付款只落一半。"""
 
     @abstractmethod
     def get_request(self, request_id: str) -> dict | None:
@@ -75,8 +80,11 @@ class StorageProvider(ABC):
         *,
         employee_id: str | None = None,
         approver_id: str | None = None,
+        visible: Callable[[dict], bool] | None = None,
+        resolve: Callable[[dict], dict] | None = None,
+        actions: Callable[[dict], list[str]] | None = None,
     ) -> list[dict]:
-        """列出请求摘要（可按状态/申报人/待办审批人过滤；#70 数据隔离：我的单据 / 我的待办）"""
+        """按需投影实时状态，应用可见范围后生成摘要。内部任务仍可直接查行。"""
 
     # ---- 组织架构（#27 去硬编码：员工/审批角色入库） ----
     @abstractmethod
@@ -181,9 +189,9 @@ class StorageProvider(ABC):
         """启动恢复：processing → pending（上次进程崩溃），返回重置数"""
 
     @abstractmethod
-    def requeue_submission(self, request_id: str) -> None:
+    def requeue_submission(self, request_id: str, *, expected_status: str) -> bool:
         """人工重试 / 周期回收复位：failed|processing → pending（清失败原因、重试计数归零），
-        供 retry 接口重新投递与 reclaim 任务自愈——worker 靠 status='pending' 才能重新领取"""
+        仅复位状态仍与读取时一致的任务，返回是否成功。"""
 
     @abstractmethod
     def claim_submission(self, request_id: str) -> bool:

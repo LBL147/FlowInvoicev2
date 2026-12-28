@@ -1,7 +1,9 @@
-"""S03 业务入口与会话绑定。PYTEST_DONT_REWRITE 防止断言展开凭据。"""
+"""S03 会话绑定、S04 访问范围与 S05 审批付款。PYTEST_DONT_REWRITE 防止断言展开凭据。"""
 import json
 import secrets
-from datetime import date
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -146,15 +148,21 @@ def test_session_writes(client, server, api_batch):
     assert original.content == files["file"][1] and original.headers["cache-control"] == "no-store"
 
     decision = {"action": "approve", "comment": "核对通过"}
-    other = sign_in(client, server, "2003")
-    assert client.post(path + "/decide", headers=other, json={**decision, "actor": "2001"}).status_code == 403
-    assert client.post(path + "/decide", headers=other, json=decision).status_code == 403
-    reviewer = sign_in(client, server, "2001")
-    assert client.post(path + "/decide", headers=reviewer, json={**decision, "actor": "2003"}).status_code == 403
+    assert result["employee_dept_snapshot"] == "研发部" and result["allowed_actions"] == []
+    assert [node["id"] for node in result["approval_chain"]] == ["2003"]
+    other = sign_in(client, server, "2001")
+    assert client.post(path + "/decide", headers=other, json={**decision, "actor": "2003"}).status_code == 403
+    # 业务：有复核入口但本单不可见，查询和操作都隐藏单号。伪造身份仍为 403。
+    assert client.get(path).status_code == 404
+    assert client.post(path + "/decide", headers=other, json=decision).status_code == 404
+    reviewer = sign_in(client, server, "2003")
+    assert client.post(path + "/decide", headers=reviewer, json={**decision, "actor": "2001"}).status_code == 403
     assert client.get(path).json()["status"] == "in_review"
+    assert client.get(path).json()["allowed_actions"] == ["approve", "return"]
+    assert "吴九（2003）" in client.get(path).json()["messages"][0]["content"]
     approved = client.post(path + "/decide", headers=reviewer, json=decision).raise_for_status().json()
-    assert approved["decision"]["actor"] == "2001" and approved["status"] == "approved"
-    replay = client.post(path + "/decide", headers=reviewer, json={**decision, "actor": "2001"})
+    assert approved["decision"]["actor"] == "2003" and approved["status"] == "approved"
+    replay = client.post(path + "/decide", headers=reviewer, json={**decision, "actor": "2003"})
     assert replay.status_code == 200 and len(replay.json()["approval_records"]) == 1
     assert client.post(path + "/pay", headers=reviewer, json={"actor": "3001"}).status_code == 403
     cashier = sign_in(client, server, "3001")
@@ -162,7 +170,7 @@ def test_session_writes(client, server, api_batch):
     assert client.get(path).json()["payment"] is None
     paid = client.post(path + "/pay", headers=cashier, json={"actor": "3001", "comment": "模拟付款"}).raise_for_status().json()
     assert paid["payment"]["actor"] == "3001"
-    assert [item["actor"] for item in paid["approval_records"]] == ["2001", "3001"]
+    assert [item["actor"] for item in paid["approval_records"]] == ["2003", "3001"]
 
 
 def test_async_and_retry(client, server, api_batch, monkeypatch):
@@ -187,6 +195,15 @@ def test_async_and_retry(client, server, api_batch, monkeypatch):
     container.storage.update_submission(request_id, status="failed", attempts=3)
     assert client.post(path + "/retry").status_code == 403
     assert client.get(path).json()["status"] == "failed"
+    # 业务：此时没有主单，其他员工即使提交有效的本会话 CSRF 也不能查询或复位。
+    assert container.storage.get_request(request_id) is None
+    other = sign_in(client, server, "1002")
+    assert client.get(path).status_code == 404
+    assert client.get("/api/submissions?employee_id=1001&status=failed").json() == []
+    assert client.post(path + "/retry", headers=other).status_code == 404
+    assert queued == [request_id] and container.storage.get_submission(request_id)["attempts"] == 3
+    headers = sign_in(client, server, "1001")
+    assert any(row["request_id"] == request_id for row in client.get("/api/submissions?status=failed").json())
     assert client.post(path + "/retry", headers=headers).json()["status"] == "pending"
     assert queued == [request_id, request_id]
     submit_task.process_submission.run(request_id)
@@ -194,3 +211,570 @@ def test_async_and_retry(client, server, api_batch, monkeypatch):
     detail = client.get("/api/requests/" + request_id).raise_for_status().json()
     assert detail["tickets"][0]["invoice_input"]["employee_id"] == "1001"
     assert detail["status"] == "in_review"
+    assert client.post(path + "/retry", headers=headers).status_code == 400
+    sign_in(client, server, "2001")
+    assert client.get("/api/requests/" + request_id).status_code == 200
+    assert client.get(path).status_code == 404
+
+
+def test_advance_scope(client, server, api_batch):
+    """显式申请在 HTTP、单票和多票匹配时都要核对归属和费用组。"""
+    from app.shared.policies.errors import AdvanceMissingError
+
+    service = client.app.state.container.advances
+    app_id = server[2]["app_id"]
+    day = server[2]["date"]
+    sign_in(client, server, "1001")
+    assert app_id in {a["app_id"] for a in client.get("/api/advances").json()}
+    assert client.get("/api/advances?employee_id=1002").json() == []
+    before = service.reserved(app_id)
+    objects = set((api_batch / "objects").iterdir())
+    for employee, direction in [("1002", "travel"), ("1001", "office")]:
+        headers = sign_in(client, server, employee)
+        args = dict(employee_id=employee, direction=direction, app_id=app_id)
+        with pytest.raises(AdvanceMissingError):
+            service.match(on_date=day, **args)
+        with pytest.raises(AdvanceMissingError):
+            service.match_dates(dates=[day, day], **args)
+        rejected = client.post("/api/reimburse", headers=headers, data=args, files=ticket(api_batch))
+        assert rejected.status_code == 404 and app_id not in rejected.text
+        if employee == "1002":
+            assert all(a["employee_id"] == employee for a in client.get("/api/advances").json())
+            assert client.get("/api/advances?employee_id=1001&status=active").json() == []
+    own = dict(employee_id="1001", direction="travel", app_id=app_id)
+    assert service.match(on_date=day, **own) == service.match_dates(dates=[day], **own)
+    assert set((api_batch / "objects").iterdir()) == objects and service.reserved(app_id) == before
+    sign_in(client, server, "2001")
+    assert client.get("/api/advances").json() == []
+
+
+def test_reimbursement_scope(client, server, api_batch):
+    """同一单逐步切换六人，验证当前指派、已处理、财务、通知邮件及两类原件。"""
+    from app.api import reimburse
+
+    owner = sign_in(client, server, "1001")
+    # 作用：旧 S03 测试也使用 A/B，另换票号保持两个测试可独立运行。
+    files = []
+    for i in range(4):
+        name, content = ticket(api_batch, i)["file"]
+        if i < 3:
+            content = content.replace(server[2]["tickets"][i]["invoice_no"].encode(), f"S04-MAIN-{i}".encode())
+        files.append(("files", (name, content)))
+    data = {"app_id": server[2]["app_id"]}
+    result = client.post("/api/reimburse", headers=owner, data=data, files=files).raise_for_status().json()
+    rid = result["request_id"]
+    path = "/api/requests/" + rid
+    assert result["total_amount"] == 2000 and len(result["rejected"]) == 1
+    row = next(r for r in client.get("/api/requests").json() if r["request_id"] == rid)
+    assert (row["review_count"], row["notice_count"], row["rejected_count"]) == (2, 0, 1)
+    assert row["policy_version"] == result["policy_version"] == "travel-demo-v1"
+    assert "risk_report" not in row and "ticket_ref" not in row
+    assert [n["id"] for n in result["approval_chain"]] == ["2001", "4001"]
+    assert len(result["tickets"]) == 3 and result["rejected"][0]["category"] == "duplicate_invoice"
+    storage = client.app.state.container.storage
+
+    def budget(expected):
+        """四个时点从员工申请接口复核实时台账，并验证投影没有污染持久状态。"""
+        sign_in(client, server, "1001")
+        item = next(a for a in client.get("/api/advances").json() if a["app_id"] == data["app_id"])
+        assert item["reserved_amount"] == expected and item["remaining_amount"] == 1800 - expected
+        state = storage.get_request(rid)
+        assert "allowed_actions" not in state and state["employee_dept_snapshot"] == "销售部"
+        assert state["advance_application"]["reserved_amount"] == 0
+
+    def check_actions(expected):
+        """同一登录身份的列表与详情必须给出相同的步骤和操作。"""
+        row = next(r for r in client.get("/api/requests").json() if r["request_id"] == rid)
+        detail = client.get(path).raise_for_status().json()
+        assert row["current_step"] == detail["current_step"]
+        assert row["employee_dept_snapshot"] == detail["employee_dept_snapshot"] == "销售部"
+        assert row["allowed_actions"] == detail["allowed_actions"] == expected
+
+    def double_click(endpoint, headers, body):
+        """同一会话并发发送两份内容一致的真实请求。"""
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = [pool.submit(client.post, path + endpoint, headers=headers, json=body) for _ in range(2)]
+            return [call.result() for call in calls]
+
+    check_actions([])
+    assert client.post(path + "/decide", headers=owner, json={"action": "approve"}).status_code == 403
+    budget(0)
+    assert result["employee_dept_snapshot"] == "销售部" and result["allowed_actions"] == []
+    assert {m["to_role"] for m in result["messages"]} == {"报销人 1001"}
+    assert not result["emails"] and all(not node["email"] for node in result["approval_chain"])
+    keys = [t["invoice_input"]["object_key"] for t in result["tickets"] + result["rejected"]]
+    originals = [path + "/originals/" + key for key in keys]
+    for url, (_, (_, content)) in zip(originals, files, strict=True):
+        assert client.get(url).raise_for_status().content == content
+    wrong = "/api/requests/" + server[2]["history_request_id"] + "/originals/" + keys[-1]
+    missing = client.get(wrong)
+    assert missing.status_code == 404
+
+    def listed(query=""):
+        """列表仅用公开接口核验，允许批次内存在其他已授权单据。"""
+        return rid in {r["request_id"] for r in client.get("/api/requests" + query).raise_for_status().json()}
+
+    assert listed() and not listed("?employee_id=1002")
+    for employee in ("1002", "2003", "4001", "3001"):
+        headers = sign_in(client, server, employee)
+        assert not listed() and not listed("?employee_id=1001&status=in_review&approver_id=2001")
+        assert client.get(path).status_code == 404
+        with patch.object(reimburse, "_allowed_original_keys", side_effect=AssertionError):
+            for url in [originals[0], originals[-1]]:
+                response = client.get(url)
+                assert response.status_code == 404 and response.json() == missing.json()
+        if employee in ("2003", "4001", "3001"):
+            attempt = client.post(path + "/decide", headers=headers, json={"action": "approve", "comment": "越权"})
+            assert attempt.status_code == (403 if employee == "3001" else 404)
+        if employee == "3001":
+            assert client.post(path + "/pay", headers=headers, json={}).status_code == 404
+    reviewer = sign_in(client, server, "2001")
+    assert listed("?approver_id=2001") and not listed("?approver_id=4001")
+    assert client.get(originals[-1]).content == files[-1][1][1]
+    decision = {"action": "approve", "comment": "已复核差旅费用"}
+    check_actions(["approve", "return"])
+    assert client.post(path + "/decide", headers=reviewer, json={"action": "void"}).status_code == 403
+    assert client.post(path + "/decide", headers=reviewer, json={"action": "approve", "comment": "  "}).status_code == 400
+    assert not storage.list_approval_records(rid) and not storage.list_emails(rid)
+    first = double_click("/decide", reviewer, decision)
+    assert sorted(r.status_code for r in first) == [200, 403]
+    step = next(r.json() for r in first if r.status_code == 200)
+    check_actions([])
+    assert step["current_step"] == "leader_decision" and step["emails"] == []
+    assert {m["to_role"] for m in step["messages"]} == {"直属上级"}
+    assert listed() and not listed("?approver_id=2001")
+    assert client.get(path).status_code == 200
+    assert client.post(path + "/decide", headers=reviewer, json=decision).status_code == 403
+    budget(0)
+    leader = sign_in(client, server, "4001")
+    check_actions(["approve", "void"])
+    assert client.post(path + "/decide", headers=leader, json={"action": "return"}).status_code == 403
+    assert client.post(path + "/decide", headers=leader, json={"action": "approve"}).status_code == 400
+    assert len(storage.list_approval_records(rid)) == 1
+    assert listed("?approver_id=4001")
+    email, = client.get(path).json()["emails"]
+    assert email["request_id"] == rid and email["to_address"]
+    assert email["to_address"] == storage.get_request(rid)["approval_chain"][-1]["email"]
+    decision = {"action": "approve", "comment": "终审同意特批"}
+    assert client.post(path + "/decide", headers=leader, json=decision).json()["status"] == "approved"
+    assert client.post(path + "/decide", headers=leader, json=decision).json()["status"] == "approved"
+    assert client.post(path + "/pay", headers=leader, json={}).status_code == 403
+    check_actions([])
+    assert listed("?status=approved")
+    budget(2000)
+    owner = sign_in(client, server, "1001")
+    assert client.post(path + "/pay", headers=owner, json={}).status_code == 403
+    assert client.get(path).json()["payment"] is None
+    cashier = sign_in(client, server, "3001")
+    check_actions(["pay"])
+    assert listed() and not listed("?status=paid")
+    detail = client.get(path)
+    assert {m["to_role"] for m in detail.json()["messages"]} == {"财务"}
+    assert not detail.json()["emails"] and "object_key" not in detail.text and "file_path" not in detail.text
+    with patch.object(reimburse, "_allowed_original_keys", side_effect=AssertionError):
+        assert client.get(originals[-1]).status_code == 404
+    attempts = double_click("/pay", cashier, {})
+    assert sorted(r.status_code for r in attempts) == [200, 403]
+    paid = next(r for r in attempts if r.status_code == 200)
+    check_actions([])
+    records = storage.list_approval_records(rid)
+    assert [(r["actor"], r["decision"]) for r in records] == [
+        ("2001", "approve"), ("4001", "approve"), ("3001", "pay"),
+    ]
+    assert [r["comment"] for r in records[:2]] == ["已复核差旅费用", "终审同意特批"]
+    assert "object_key" not in paid.text and listed("?status=paid")
+    assert all(r["status"] in {"approved", "paid"} for r in client.get("/api/requests").json())
+    budget(2000)
+    for employee in ("1001", "2001", "4001"):
+        sign_in(client, server, employee)
+        assert listed("?status=paid") and client.get(originals[0]).status_code == 200
+        assert bool(client.get(path).json()["emails"]) == (employee == "4001")
+
+
+def test_parent_scope(client, server, api_batch):
+    """用整批拒收单实测本人重提，原单不对新单的复核人自动开放。"""
+    owner = sign_in(client, server, "1001")
+    parent = client.post("/api/reimburse", headers=owner, files=ticket(api_batch, 3)).raise_for_status().json()
+    assert parent["status"] == "returned"
+    parent_id = parent["request_id"]
+    name, content = ticket(api_batch)["file"]
+    files = {"file": (name, content.replace(server[2]["tickets"][0]["invoice_no"].encode(), b"S04-RESUBMIT"))}
+    data = {"mode": "direct", "parent_request_id": parent_id}
+    objects = set((api_batch / "objects").iterdir())
+    paid = {**data, "parent_request_id": server[2]["history_request_id"]}
+    assert client.post("/api/reimburse", headers=owner, files=files, data=paid).status_code == 400
+    other = sign_in(client, server, "1002")
+    assert client.post("/api/reimburse", headers=other, files=files, data=data).status_code == 404
+    assert set((api_batch / "objects").iterdir()) == objects
+    owner = sign_in(client, server, "1001")
+    child = client.post("/api/reimburse", headers=owner, files=files, data=data).raise_for_status().json()
+    assert child["parent_request_id"] == parent_id and child["request_id"] != parent_id
+    sign_in(client, server, "2001")
+    assert client.get("/api/requests/" + parent_id).status_code == 404
+    visible = client.get("/api/requests/" + child["request_id"]).raise_for_status()
+    assert parent_id not in visible.text and visible.json()["parent_request_id"] is None
+
+
+def test_legacy_and_overview_scope(client, server):
+    """独立库构造仅有 invoice_input 的旧单，汇总权和明细权都不能单独读取原单。"""
+    container = client.app.state.container
+    rid, key = "S04-LEGACY", "old_中文原票.txt"
+    path = "/api/requests/" + rid
+    state = {
+        "request_id": rid, "process_status": "paid", "current_step": "done",
+        "invoice_input": {"employee_id": "1001", "object_key": key},
+        "invoice_data": {"amount": 12.5}, "summary": "旧版单票",
+        "approval_records": [{"actor": "2001", "decision": "approve"}],
+    }
+    container.storage.upsert_request(rid, state, "paid", "done")
+    container.object_storage.put(key, b"legacy")
+    container.storage.add_message(rid, "报销人 1002", "无关收件人")
+    container.storage.add_email(rid, "unknown@example.invalid", "无关邮件", "不可见")
+    for employee in ("1001", "2001"):
+        sign_in(client, server, employee)
+        detail = client.get(path).raise_for_status().json()
+        assert detail["employee_dept_snapshot"] is None and detail["allowed_actions"] == []
+        assert detail["original_key"] == key and detail["tickets"] is None
+        assert not detail["messages"] and not detail["emails"]
+        assert client.get(path + "/originals/" + key).content == b"legacy"
+        assert any(row["request_id"] == rid and row["amount"] == 12.5 for row in client.get("/api/requests").json())
+    for employee in ("1002", "2003", "4001", "3001"):
+        sign_in(client, server, employee)
+        response = client.get(path)
+        assert response.status_code == (200 if employee == "3001" else 404)
+        assert key not in response.text and client.get(path + "/originals/" + key).status_code == 404
+    # 作用：独立批次临时赋予单一权限，仍经真实登录、会话重查和业务路由。
+    from app.shared.access import ROLE_PERMISSIONS
+
+    sign_in(client, server, "1001")
+    for permission in ("dashboard.overview", "dashboard.details", "originals.read"):
+        with patch.dict(ROLE_PERMISSIONS, employee={permission}):
+            assert client.get("/api/auth/me").json()["permissions"] == [permission]
+            assert client.get("/api/requests").json() == []
+            assert client.get(path).status_code == client.get(path + "/originals/" + key).status_code == 404
+
+
+def test_submission_scope(client, server):
+    """拒绝空快照、混合归属、任务与主单归属冲突，旧单票任务必须仍能查询。"""
+    storage = client.app.state.container.storage
+    own, other = {"employee_id": "1001"}, {"employee_id": "1002"}
+    jobs = {"EMPTY": [], "UNKNOWN": {}, "MIXED": [own, other], server[2]["history_request_id"]: other}
+    for rid, snapshot in jobs.items():
+        storage.create_submission(rid, snapshot, status="failed")
+    storage.create_submission("OLD", own, status="failed")
+    storage.create_submission("FOREIGN", {**other, "direction": "travel", "app_id": server[2]["app_id"]}, status="failed")
+    for employee in ("1001", "1002"):
+        headers = sign_in(client, server, employee)
+        rows = client.get("/api/submissions?status=failed").raise_for_status().json()
+        ids = {row["request_id"] for row in rows}
+        assert not ids.intersection(jobs) and ("OLD" in ids) == (employee == "1001")
+        assert all("snapshot" not in row for row in rows)
+        for rid in jobs:
+            path = "/api/submissions/" + rid
+            assert client.get(path).status_code == client.post(path + "/retry", headers=headers).status_code == 404
+    assert client.post("/api/submissions/FOREIGN/retry", headers=headers).status_code == 404
+    assert storage.get_submission("FOREIGN")["status"] == "failed"
+    # 业务：旧批次若首票被拒，后续票也不得夹带他人申请。
+    storage.create_submission("LATER", [other, storage.get_submission("FOREIGN")["snapshot"]], status="failed")
+    assert client.post("/api/submissions/LATER/retry", headers=headers).status_code == 404
+    assert storage.get_submission("LATER")["status"] == "failed"
+
+
+def test_mismatched_legacy_advance(client, server):
+    """历史错挂的预算可能已经写进摘要，不能经查询或批准继续泄露和占用。"""
+    container = client.app.state.container
+    app_id = server[2]["app_id"]
+    rid = "S04-BAD-LINK"
+    state = {
+        "request_id": rid, "process_status": "in_review", "current_step": "review",
+        "invoice_input": {"employee_id": "1002", "direction": "travel"},
+        "advance_application": container.storage.get_advance(app_id),
+        "approval_chain": [{"id": "2001"}], "summary": app_id,
+    }
+    container.storage.upsert_request(rid, state, "in_review", "review")
+    before = container.advances.reserved(app_id)
+    path = "/api/requests/" + rid
+    for employee in ("1002", "2001"):
+        headers = sign_in(client, server, employee)
+        assert rid not in client.get("/api/requests").text
+        assert client.get(path).status_code == 404
+    assert client.post(path + "/decide", headers=headers, json={"action": "approve"}).status_code == 404
+    assert container.advances.reserved(app_id) == before
+
+
+def travel_file(api_batch, server, number, amount):
+    """在内存改写模拟票号和金额，避免复用主案例票号。"""
+    name, raw = ticket(api_batch)["file"]
+    source = raw.decode().replace(server[2]["tickets"][0]["invoice_no"], number)
+    return {"file": (name, source.replace("528.50", amount).encode())}
+
+
+@pytest.mark.parametrize("amount,chain", [
+    ("1999.99", ["2001"]), ("2000.00", ["2001", "4001"]), ("2000.01", ["2001", "4001"]),
+])
+def test_approval_boundary(client, server, api_batch, amount, chain):
+    """B02 用真实上传检验分档，不依赖申报额和预算。"""
+    from app.core.money import to_money
+
+    owner = sign_in(client, server, "1001")
+    files = travel_file(api_batch, server, "BOUND-" + amount.replace(".", ""), amount)
+    detail = client.post("/api/reimburse", headers=owner, files=files, data={"mode": "direct"}).raise_for_status().json()
+    assert to_money(detail["total_amount"]) == to_money(amount)
+    assert [node["id"] for node in detail["approval_chain"]] == chain
+    reviewer = sign_in(client, server, "2001")
+    path = "/api/requests/" + detail["request_id"] + "/decide"
+    result = client.post(path, headers=reviewer, json={"action": "approve"}).raise_for_status().json()
+    assert result["current_step"] == ("done" if len(chain) == 1 else "leader_decision")
+
+
+@pytest.mark.parametrize("role,employee", [("直属上级", None), ("直属上级", "1001"), ("总经理", "1001")])
+def test_invalid_approver(client, server, api_batch, role, employee):
+    """缺经理、首级自批及终审自批均整单退回。组织补正后原票可用。"""
+    container = client.app.state.container
+    users = container.users
+    owner = sign_in(client, server, "1001")
+    number = "ORG-" + str(employee or "NONE") + ("-M" if role == "直属上级" else "-L")
+    files = travel_file(api_batch, server, number, "2000.00")
+    data = {"mode": "direct"}
+    target = users.get_employee("1001") if role == "直属上级" else users._role_map
+    with patch.dict(target, {"manager" if role == "直属上级" else role: employee}):
+        result = client.post("/api/reimburse", headers=owner, files=files, data=data).raise_for_status().json()
+    rid = result["request_id"]
+    assert result["status"] == "returned" and not result["approval_chain"] and not result["paused"]
+    assert result["allowed_actions"] == ["resubmit"] and result["payment"] is None
+    reason = result["return_reason"]
+    assert role in reason["message"] and "补正" in reason["suggestion"]
+    assert container.storage.find_invoice(number) is None
+    assert not container.storage.list_approval_records(rid) and not container.storage.list_emails(rid)
+    assert [m["to_role"] for m in container.storage.list_messages(rid)] == ["报销人 1001"]
+    data["parent_request_id"] = rid
+    fixed = client.post("/api/reimburse", headers=owner, files=files, data=data).raise_for_status().json()
+    assert fixed["status"] == "in_review" and fixed["parent_request_id"] == rid
+    assert container.storage.find_invoice(number)["request_id"] == fixed["request_id"]
+
+
+def test_return_resubmit_void(client, server, api_batch):
+    """C02、C03 复核退回、原票重提、终审作废，均无付款和预算占用。"""
+    container = client.app.state.container
+    owner = sign_in(client, server, "1001")
+    app_id = client.post("/api/advance", json=advance(), headers=owner).raise_for_status().json()["app_id"]
+    files = travel_file(api_batch, server, "RETURN-VOID", "2100.00")
+    data = {"app_id": app_id}
+    for action, comment in [("return", "请补充出差说明"), ("void", "终审否决超额费用")]:
+        owner = sign_in(client, server, "1001")
+        item = client.post("/api/reimburse", headers=owner, files=files, data=data).raise_for_status().json()
+        rid = item["request_id"]
+        assert item["status"] == "in_review" and item["parent_request_id"] == data.get("parent_request_id")
+        assert rid != item["parent_request_id"] and container.storage.find_invoice("RETURN-VOID")["request_id"] == rid
+        path = "/api/requests/" + rid
+        actor = sign_in(client, server, "2001")
+        if action == "void":
+            body = {"action": "approve", "comment": "已补充说明，提请终审"}
+            assert client.post(path + "/decide", headers=actor, json=body).json()["current_step"] == "leader_decision"
+            actor = sign_in(client, server, "4001")
+        body = {"action": action, "comment": comment}
+        result = client.post(path + "/decide", headers=actor, json=body).raise_for_status().json()
+        assert result["status"] == ("returned" if action == "return" else "voided")
+        assert result["return_reason"]["message"] == comment and result["approval_records"][-1]["comment"] == comment
+        cashier = sign_in(client, server, "3001")
+        assert client.post(path + "/pay", headers=cashier, json={}).status_code == 404
+        assert container.storage.find_invoice("RETURN-VOID") is None
+        assert container.advances.reserved(app_id) == 0 and not container.storage.get_request(rid).get("payment")
+        sign_in(client, server, "1001")
+        assert client.get(path).json()["allowed_actions"] == ["resubmit"]
+        data["parent_request_id"] = rid
+
+
+def test_approval_snapshot_and_live_permissions(client, server, api_batch):
+    """组织变更不改派，只有另一阶段权限时禁止操作。模拟业务行落后于图。"""
+    from app.shared.access import ROLE_PERMISSIONS
+
+    container = client.app.state.container
+    users = container.users
+    owner = sign_in(client, server, "1001")
+    files = travel_file(api_batch, server, "SNAPSHOT", "2100.00")
+    item = client.post("/api/reimburse", headers=owner, files=files, data={"mode": "direct"}).raise_for_status().json()
+    rid = item["request_id"]
+    path = "/api/requests/" + rid
+    old = container.storage.get_request(rid)
+    decision = {"action": "approve"}
+    with patch.dict(users.get_employee("1001"), manager="2003", dept="研发部"), patch.dict(users._role_map, {"总经理": "2003"}):
+        sign_in(client, server, "2003")
+        assert client.get(path).status_code == 404
+        reviewer = sign_in(client, server, "2001")
+        with patch.dict(ROLE_PERMISSIONS, reviewer=ROLE_PERMISSIONS["leader"]):
+            assert client.get(path).json()["allowed_actions"] == []
+            assert client.post(path + "/decide", headers=reviewer, json=decision).status_code == 403
+        updated = client.post(path + "/decide", headers=reviewer, json=decision).raise_for_status().json()
+        assert updated["employee_dept_snapshot"] == "销售部" and updated["approval_chain"] == item["approval_chain"]
+        assert container.storage.list_emails(rid)[0]["to_address"] == old["approval_chain"][-1]["email"]
+        # 作用：只在新测试库复现 checkpoint 已推进但行还停在复核的窗口。
+        container.storage.upsert_request(rid, old, "in_review", "review")
+        assert client.get(path).json()["allowed_actions"] == []
+        assert client.post(path + "/decide", headers=reviewer, json=decision).status_code == 403
+        leader = sign_in(client, server, "4001")
+        todos = client.get("/api/requests?approver_id=4001").json()
+        assert next(r for r in todos if r["request_id"] == rid)["allowed_actions"] == ["approve", "void"]
+        with patch.dict(ROLE_PERMISSIONS, leader=ROLE_PERMISSIONS["reviewer"]):
+            assert client.get(path).json()["allowed_actions"] == []
+            assert client.post(path + "/decide", headers=leader, json=decision).status_code == 403
+        assert client.post(path + "/decide", headers=leader, json=decision).json()["status"] == "approved"
+        cashier = sign_in(client, server, "3001")
+        with patch.dict(users._role_map, {"财务": "2003"}):
+            assert client.get(path).json()["allowed_actions"] == []
+            assert client.post(path + "/pay", headers=cashier, json={}).status_code == 403
+
+
+def test_payment_rollback(client, server, api_batch):
+    """模拟事务中途失败，旧状态、付款记录和预算必须一致，随后可经同一会话重试。"""
+    storage = client.app.state.container.storage
+    owner = sign_in(client, server, "1001")
+    app_id = client.post("/api/advance", json=advance(), headers=owner).raise_for_status().json()["app_id"]
+    files = travel_file(api_batch, server, "PAY-ROLLBACK", "528.50")
+    item = client.post("/api/reimburse", headers=owner, files=files, data={"app_id": app_id}).raise_for_status().json()
+    rid = item["request_id"]
+    path = "/api/requests/" + rid
+    reviewer = sign_in(client, server, "2001")
+    assert client.post(path + "/decide", headers=reviewer, json={"action": "approve"}).json()["status"] == "approved"
+    cashier = sign_in(client, server, "3001")
+    insert = storage._insert_approval_record
+
+    def interrupt_write(conn, request_id, record):
+        """在两次 SQL 执行后、事务提交前注入故障。"""
+        insert(conn, request_id, record)
+        raise RuntimeError("模拟付款事务中断")
+
+    with patch.object(storage, "_insert_approval_record", interrupt_write), pytest.raises(RuntimeError, match="模拟付款事务中断"):
+        client.post(path + "/pay", headers=cashier, json={})
+    assert client.get(path).json()["status"] == "approved"
+    assert [r["decision"] for r in storage.list_approval_records(rid)] == ["approve"]
+    assert client.post(path + "/pay", headers=cashier, json={}).raise_for_status().json()["status"] == "paid"
+    assert [r["decision"] for r in storage.list_approval_records(rid)] == ["approve", "pay"]
+    assert storage.sum_advance_reservations(app_id) == 528.5
+
+
+def test_evidence_sequence_and_policy(client, server, api_batch):
+    """中间拒收不改变上传序号，真实条款可从本机离线索引定位。"""
+    from app.core.config import CLAUSES_DIR
+    from app.shared.policies.rag import PolicyIndex
+
+    headers = sign_in(client, server, "1001")
+    rail = travel_file(api_batch, server, "S06-RAIL", "100.00")["file"]
+    name, xml = ticket(api_batch, 2)["file"]
+    xml = xml.replace(server[2]["tickets"][2]["invoice_no"].encode(), b"S06-TWO")
+    xml = xml.replace(b"450.00", b"560.00").replace(b"<Quantity>1", b"<Quantity>2").replace(b"<Price>560", b"<Price>280")
+    files = [("files", (rail[0], rail[1].replace("二等座".encode(), "一等座".encode()))),
+             ("files", ticket(api_batch, 3)["file"]), ("files", (name, xml))]
+    data = {"mode": "direct", "declared_amount": 999}
+    result = client.post("/api/reimburse", headers=headers, data=data, files=files).raise_for_status().json()
+    assert [t["upload_index"] for t in result["tickets"]] == [1, 3]
+    rejected, = result["rejected"]
+    assert (rejected["upload_index"], rejected["rule_id"], rejected["active_invoice_check"]) == (2, "H01", "duplicate")
+    assert rejected["mock_verification"] == "passed" and rejected["suggestion"] and rejected["file_name"]
+    report = result["risk_report"]
+    assert (report["review_count"], report["notice_count"]) == (1, 0)
+    rail_rule, hotel, budget = report["items"]
+    assert rail_rule["observed"] == "一等座" and rail_rule["limit"] == "二等座"
+    assert rail_rule["action"] == "comment_required" and budget["action"] == "not_applicable"
+    assert hotel["action"] == "passed" and hotel["observed"] == "280.00" and "2 晚" in hotel["basis"]
+    assert hotel["nights"] == 2 and hotel["line_index"] == 1 and not hotel["estimated"]
+    assert hotel["ticket_ref"] == result["tickets"][1]["ticket_ref"] == result["request_id"] + "#3"
+    assert set(report["policy"]["clause_refs"].values()) <= {c.clause_id for c in PolicyIndex(CLAUSES_DIR).chunks}
+    assert report["policy"]["hotel_daily_limit"] == 300 and "特批" in report["policy"]["exception"]
+    # 业务：缺晚数时仍保守使用票面，不把估算标成已核实单价。
+    raw = xml.replace(b"S06-TWO", b"S06-EST").replace(b"<Quantity>2</Quantity>", b"")
+    estimate = client.post("/api/reimburse", headers=headers, data={"mode": "direct"},
+                           files={"file": (name, raw)}).raise_for_status().json()
+    item = estimate["risk_report"]["items"][0]
+    assert item["estimated"] and item["nights"] is None
+    assert item["observed"] == "560.00" and "估算" in item["basis"] and "复核明细" in item["basis"]
+
+
+@pytest.mark.parametrize("declared,count", [("105.00", 0), ("105.01", 1)])
+def test_amount_notice(client, server, api_batch, declared, count):
+    """严格大于阈值才提示，只有提示也可无批注批准。"""
+    headers = sign_in(client, server, "1001")
+    result = client.post("/api/reimburse", headers=headers, data={"mode": "direct", "declared_amount": declared},
+                         files=travel_file(api_batch, server, f"S06-DIFF-{count}", "100.00")).raise_for_status().json()
+    report = result["risk_report"]
+    assert report["notice_count"] == count and report["review_count"] == 0 and result["total_amount"] == 100
+    item, = [i for i in report["items"] if i["rule_id"] == "R02"]
+    assert item["action"] == ("notice" if count else "passed")
+    assert item["face_amount"] == "100.00" and item["observed"] == declared and item["limit"] == "0.05"
+    assert item["ratio"] == ("0.0501" if count else "0.05")
+    assert all(c["passed"] for c in result["compliance_checks"])
+    headers = sign_in(client, server, "2001")
+    path = "/api/requests/" + result["request_id"]
+    approved = client.post(path + "/decide", headers=headers, json={"action": "approve"}).raise_for_status().json()
+    assert approved["status"] == "approved" and approved["risk_report"] == report
+
+
+def test_rejected_pool(client, server, api_batch):
+    """全重复、未来和过期均短路。查活动索引，确认历史占用未被误释。"""
+    import sqlite3
+
+    headers = sign_in(client, server, "1002")
+    storage = client.app.state.container.storage
+    duplicate = ticket(api_batch, 3)["file"]
+    cases = [("duplicate_invoice", [duplicate, duplicate])]
+    for category, offset in [("invalid_date", 1), ("invoice_expired", -181)]:
+        name, raw = travel_file(api_batch, server, "S06-" + category, "100.00")["file"]
+        day = date.fromisoformat(server[2]["date"]) + timedelta(days=offset)
+        cases.append((category, [(name, raw.replace(server[2]["date"].encode(), day.isoformat().encode()))]))
+    for category, files in cases:
+        response = client.post("/api/reimburse", headers=headers, data={"mode": "direct"},
+                               files=[("files", file) for file in files]).raise_for_status()
+        result = response.json()
+        assert result["status"] == "returned" and result["return_reason"] and not result["risk_report"]
+        assert len(result["rejected"]) == len(files) and not result["tickets"]
+        assert server[2]["history_request_id"] not in response.text and "file_path" not in response.text
+        for r in result["rejected"]:
+            assert r["category"] == category and r["message"] and r["suggestion"]
+            if category == "duplicate_invoice":
+                assert r["rule_id"] == "H01" and storage.find_invoice(r["invoice_no"])["request_id"] == server[2]["history_request_id"]
+            else:
+                assert r["rule_id"] == "H02" and r["field"] == "date" and r["active_invoice_check"] == "skipped"
+                assert storage.find_invoice(r["invoice_no"]) is None
+        with sqlite3.connect(api_batch / "flowinvoice.db") as db:
+            assert not db.execute("SELECT 1 FROM invoices WHERE request_id=? AND status='active'",
+                                  (result["request_id"],)).fetchone()
+
+
+def test_legacy_response(client, server, api_batch):
+    """仅在本批装入脱敏样本。出纳经真实登录读取旧单，保存无原件权限的接口样本。"""
+    storage = client.app.state.container.storage
+    legacy = json.loads((Path(__file__).parent / "fixtures/legacy_paid.json").read_text(encoding="utf-8"))
+    rid = "S06-LEGACY-PAID"
+    legacy.update(request_id=rid, process_status="paid", invoice_input=legacy["tickets"][0]["invoice_input"])
+    storage.upsert_request(rid, legacy, "paid", "done")
+    sign_in(client, server, "1002")
+    assert client.get("/api/requests/" + rid).status_code == 404
+    sign_in(client, server, "3001")
+    response = client.get("/api/requests/" + rid).raise_for_status()
+    detail = response.json()
+    assert detail["summary"] == legacy["summary"] and detail["total_amount"] == 528.50
+    assert detail["risk_report"] is None and detail["policy_version"] is None
+    row = next(r for r in client.get("/api/requests").json() if r["request_id"] == rid)
+    assert row["review_count"] is None and row["notice_count"] is None
+    assert not any(key in response.text for key in ("file_path", "object_key", "file_key", "csrf", "password", "cookie", str(api_batch)))
+    with (api_batch / "legacy-response.json").open("x", encoding="utf-8") as output:
+        json.dump(detail, output, ensure_ascii=False, indent=2)
+
+
+def test_cumulative_budget_evidence(client, server, api_batch):
+    """第二笔只增加本次金额，首笔审批后的占用参与一次比较。"""
+    owner = sign_in(client, server, "1002")
+    app = client.post("/api/advance", headers=owner, json=advance()).raise_for_status().json()
+    data = {"app_id": app["app_id"]}
+    first = client.post("/api/reimburse", headers=owner, data=data,
+                        files=travel_file(api_batch, server, "S06-FIRST", "500.00")).raise_for_status().json()
+    manager = sign_in(client, server, "2003")
+    client.post("/api/requests/" + first["request_id"] + "/decide", headers=manager,
+                json={"action": "approve", "comment": "已核实"}).raise_for_status()
+    owner = sign_in(client, server, "1002")
+    second = client.post("/api/reimburse", headers=owner, data=data,
+                         files=travel_file(api_batch, server, "S06-NEXT", "400.00")).raise_for_status().json()
+    item, = [i for i in second["risk_report"]["items"] if i["rule_id"] == "BUD01"]
+    assert (item["reserved_amount"], item["current_amount"], item["observed"]) == ("500.00", "400.00", "900.00")
+    assert (item["limit"], item["difference"], item["action"]) == ("800.00", "100.00", "comment_required")
+    assert client.app.state.container.advances.reserved(app["app_id"]) == 500

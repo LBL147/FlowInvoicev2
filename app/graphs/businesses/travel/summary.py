@@ -18,7 +18,7 @@ def _legacy_summary(state: dict) -> str:
     lines = [
         f"发票类型：{invoice.get('invoice_type', '未知')}",
         f"票面金额：¥{to_money(invoice.get('amount')):,.2f}",
-        f"验真：{state['verification']['note']}",
+        f"模拟验真：{state['verification']['note']}",
         f"事前申请：{(state.get('advance_application') or {}).get('app_id', '无')}",
     ]
     # 作用：逐条列出合规检查结果
@@ -51,7 +51,7 @@ def _aggregate_summary(state: dict, tickets: list[dict]) -> str:
     for idx, ticket in enumerate(tickets, 1):
         inv = ticket.get("invoice_data") or {}
         amount = to_money(inv.get("amount"))
-        head = f"{idx}. {inv.get('invoice_type', '未知')} ¥{amount:,.2f}"
+        head = f"{ticket.get('upload_index', idx)}. {inv.get('invoice_type', '未知')} ¥{amount:,.2f}"
         if inv.get("invoice_no"):
             head += f"（{inv['invoice_no']}）"
         lines.append(head)

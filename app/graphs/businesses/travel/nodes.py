@@ -6,6 +6,7 @@ from datetime import date
 from app.core.logging import get_logger, log_warning
 from app.core.money import INF, to_money
 from app.graphs.batch import run_process_batch
+from app.shared.risk import build_risk_report
 from app.shared.policies.errors import AdvanceAmbiguousError, AdvanceMissingError
 
 logger = get_logger("travel.nodes")
@@ -23,7 +24,7 @@ def _returned(state: dict, category: str, message: str, suggestion: str) -> dict
     }
 
 
-def _hotel_daily_basis(invoice: dict) -> tuple[float, str]:
+def _hotel_daily_basis(invoice: dict) -> tuple[float, str, dict]:
     """酒店发票 → 单日住宿费比较口径（B1：明细优先，别把多晚总额误判成单晚超标）
 
     口径推导（保守方向——宁可多标、不可放过超标单晚）：
@@ -31,14 +32,14 @@ def _hotel_daily_basis(invoice: dict) -> tuple[float, str]:
       → 用 unit_price 作为每晚口径；
     - 其余行（quantity=1 / 无单价 / 单价与金额对不上）→ 行金额即口径（不明夜数不臆测拆分，宁标不放过）；
     - 无明细（文本/OCR 票面不承诺 line_items，V1 留空）→ 总额近似（维持原口径，文案注明"近似"）。
-    返回 (比较值, 口径说明)。
+    返回 (比较值, 口径说明, 原始行定位与估算标志)。
     """
     amount = float(invoice.get("amount", 0) or 0)
     lines = invoice.get("line_items") or []
     if not lines:
-        return amount, "票面无明细，按总额近似"
-    values: list[float] = []
-    for line in lines:
+        return amount, "票面无明细，按总额估算，需复核明细", {"estimated": True}
+    values: list[tuple[float, str, dict]] = []
+    for index, line in enumerate(lines, 1):
         line_amt = line.get("amount")
         if not isinstance(line_amt, (int, float)) or line_amt <= 0:
             continue
@@ -46,13 +47,19 @@ def _hotel_daily_basis(invoice: dict) -> tuple[float, str]:
         price = line.get("unit_price")
         # 发票自证单价的拆分行：qty×price≈金额 → 单价即每晚；否则行金额兜底（保守）
         if (isinstance(qty, (int, float)) and qty > 1 and isinstance(price, (int, float))
-                and price > 0 and abs(price * qty - line_amt) <= max(abs(line_amt) * 0.01, 0.01)):
-            values.append(float(price))
+                and price > 0 and abs(to_money(price) * to_money(qty) - to_money(line_amt))
+                <= max(to_money(line_amt) * to_money("0.01"), to_money("0.01"))):
+            values.append((float(price), f"明细第 {index} 行，按 {qty:g} 晚单价推算",
+                           {"line_index": index, "nights": qty, "estimated": False}))
+        elif qty == 1:
+            values.append((float(line_amt), f"明细第 {index} 行，按 1 晚行金额",
+                           {"line_index": index, "nights": 1, "estimated": False}))
         else:
-            values.append(float(line_amt))
+            values.append((float(line_amt), f"明细第 {index} 行晚数或单价不明，按行总额估算，需复核明细",
+                           {"line_index": index, "estimated": True}))
     if not values:
-        return amount, "明细无有效金额，按总额近似"
-    return max(values), f"明细 {len(values)} 行推算"
+        return amount, "明细无有效金额，按总额估算，需复核明细", {"estimated": True}
+    return max(values, key=lambda pair: pair[0])
 
 
 def _request_tickets(state: dict) -> list[dict]:
@@ -136,9 +143,13 @@ def build_travel_nodes(container):
             if invoice.get("invoice_type") == "酒店发票":
                 limit = to_money(policy.get("hotel_daily_limit", 0))  # #44 Decimal 比较
                 if limit > 0:
-                    daily, basis = _hotel_daily_basis(invoice)
+                    daily, basis, evidence = _hotel_daily_basis(invoice)
                     over = to_money(daily) > limit
                     checks.append({
+                        **evidence,
+                        "rule_id": "T01", "observed": f"{to_money(daily):.2f}", "limit": f"{limit:.2f}",
+                        "difference": f"{max(to_money(daily) - limit, 0):.2f}", "basis": basis,
+                        "suggestion": "请核对住宿明细，超标时填写特批或退回理由",
                         "item": "住宿单价不超标准",
                         "passed": not over,
                         "detail": f"单日最高 ¥{to_money(daily):.2f} / 上限 ¥{limit:.2f}（{basis}）",
@@ -161,10 +172,16 @@ def build_travel_nodes(container):
                     if max_seat and max_seat in classes:
                         over = classes.index(seat) > classes.index(max_seat)
                         checks.append({
+                            "rule_id": "T02", "observed": seat, "limit": max_seat, "grade": grade,
+                            "basis": f"提交时职级为{grade}，按高铁席别顺序核对",
+                            "suggestion": "请核对职级与席别，超标时填写特批或退回理由",
                             "item": "高铁席别不超本人职级标准",
                             "passed": not over,
                             "detail": f"{seat} / 职级「{grade}」可报至 {max_seat}",
                         })
+            # 作用：聚合后仍可定位原上传票；历史直调路径没有引用时不编造。
+            for check in checks:
+                check.update(ticket_ref=ticket.get("ticket_ref"), upload_index=ticket.get("upload_index"))
             ticket = dict(ticket)
             ticket["compliance_checks"] = checks
             updated.append(ticket)
@@ -177,12 +194,18 @@ def build_travel_nodes(container):
         estimated = to_money((app or {}).get("estimated_amount"))
         reserved = to_money((app or {}).get("reserved_amount"))
         if estimated > 0 and total > 0:
-            over = reserved + total > estimated
+            cumulative = reserved + total
+            over = cumulative > estimated
             if len(updated) == 1:
                 detail = f"本票 ¥{to_money(updated[0]['invoice_data'].get('amount')):.2f} / 已占用 ¥{reserved:.2f} / 预估 ¥{estimated:.2f}"
             else:
                 detail = f"合计 ¥{total:.2f} / 已占用 ¥{reserved:.2f} / 预估 ¥{estimated:.2f}"
             aggregate.append({
+                "rule_id": "BUD01", "app_id": app.get("app_id"), "reserved_amount": f"{reserved:.2f}",
+                "current_amount": f"{total:.2f}", "observed": f"{cumulative:.2f}", "limit": f"{estimated:.2f}",
+                "difference": f"{max(cumulative - estimated, 0):.2f}",
+                "basis": f"申请原占用 {reserved:.2f} 元，本次入审 {total:.2f} 元",
+                "suggestion": "请核实累计超预算原因并填写特批或退回理由",
                 "item": "报销金额未超事前申请预估金额",
                 "passed": not over,
                 "detail": detail,
@@ -199,6 +222,24 @@ def build_travel_nodes(container):
             "policy_basis": policy_basis,
             "compliance_explanation": explanation,
         }
+
+    def collect_evidence(state: dict) -> dict:
+        """固化本次执行口径。早退单只保留已经走过的逐票校验。"""
+        if state.get("process_status") == "returned":
+            return {}
+        policy = policies.load(state["business_type"])
+        snapshot = {key: policy[key] for key in (
+            "scope", "difference", "exception", "clause_refs", "hotel_daily_limit",
+            "rail_seat_classes", "grade_max_rail_seat", "invoice_reimburse_deadline_days",
+        )}
+        snapshot["amount_diff_threshold"] = str(container.amount_threshold)
+        report = build_risk_report(state, snapshot)
+        if not state.get("advance_application"):
+            report["items"].append({
+                "rule_id": "BUD01", "scope": "request", "action": "not_applicable",
+                "basis": "直接报销，预算检查不适用", "clause_ref": policy["clause_refs"]["BUD01"],
+            })
+        return {"risk_report": report, "policy_version": policy["policy_version"]}
 
     def build_approval_chain(state: dict) -> dict:
         """审批链节点：#A 金额阈值按整批 Σ 被接受票面分档（单票 Σ=票面，行为与 #A 前一致）"""
@@ -225,12 +266,28 @@ def build_travel_nodes(container):
             ),
             {"chain": ["直属上级"]},  # 兜底：默认单级（财务不参与审批，见审批≠支付）
         )
-        chain = [{"role": role, **users.get_approver(role)} for role in rule["chain"]]
+        # 业务：直属上级因人而异。仅在首次构链时解析组织，后续复核、终审和通知均读本单快照。
+        employee_id = state["invoice_input"]["employee_id"]
+        chain = []
+        for index, role in enumerate(rule["chain"]):
+            try:
+                person = users.get_manager(employee_id) if index == 0 else users.get_approver(role)
+            except KeyError:
+                person = None
+            # 作用：组织异常沿用业务退回出口，让提交管线释放本单票号，补正后可原票重提。
+            approver_id = (person or {}).get("id")
+            if not approver_id or approver_id == employee_id:
+                reason = f"未配置有效的{role}" if not approver_id else f"申请人不能担任本单的{role}"
+                result = _returned(state, "invalid_approver", reason, f"请联系管理员补正{role}配置后重新提交")
+                container.notify_tool.notify_submitter(state["request_id"], {**state, **result})
+                return {**result, "current_step": "done", "approval_chain": []}
+            chain.append({"role": role, **person})
         return {"approval_chain": chain}
 
     return {
         "process_batch": process_batch,
         "match_advance": match_advance,
         "check_compliance": check_compliance,
+        "collect_evidence": collect_evidence,
         "build_approval_chain": build_approval_chain,
     }

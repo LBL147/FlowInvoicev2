@@ -48,6 +48,13 @@ class AdvanceService:
         self._storage.create_advance(app)
         return app
 
+    def get_for_employee(self, app_id: str, employee_id: str, direction: str) -> dict | None:
+        """显式关联必须同时匹配员工和费用组，未授权申请与不存在返回相同结果。"""
+        app = self._storage.get_advance(app_id)
+        if app and app["employee_id"] == employee_id and app["direction"] == direction:
+            return app
+        return None
+
     def match(
         self,
         *,
@@ -57,20 +64,8 @@ class AdvanceService:
         app_id: str = "",
     ) -> dict:
         """匹配有效事前申请；app_id 优先，否则按 员工+方向+日期 自动匹配"""
-        # 业务：报销单可显式挂 app_id；未挂则自动匹配。自动匹配只认"唯一命中"——
-        #       多份申请区间重叠覆盖该日期时不猜（曾静默取最早，会把 A 行程的票错挂到 B 的预算池），
-        #       抛歧义异常 → 图节点结构化退回，报销人用提交页「关联事前申请」显式指定（#97）。
-        if app_id:
-            app = self._storage.get_advance(app_id)
-            if app and self._is_usable(app, on_date):
-                return self._with_reserved(app)
-            raise AdvanceMissingError(f"事前申请 {app_id} 不存在或已失效")
-        apps = self._storage.find_active_advances(employee_id, direction, on_date)
-        if not apps:
-            raise AdvanceMissingError("未匹配到有效事前申请，请先提交出差申请")
-        if len(apps) > 1:
-            raise AdvanceAmbiguousError(apps)
-        return self._with_reserved(apps[0])
+        # 作用：单票复用批量匹配的归属、日期和歧义校验。
+        return self.match_dates(employee_id=employee_id, direction=direction, dates=[on_date], app_id=app_id)
 
     def match_dates(
         self,
@@ -91,10 +86,10 @@ class AdvanceService:
         # 作用：去重保序（同一日期两张票仍按一份区间判定），避免重复查询
         unique = sorted({d for d in dates if d})
         if app_id:
-            app = self._storage.get_advance(app_id)
-            if app and all(self._is_usable(app, d) for d in unique):
+            app = self.get_for_employee(app_id, employee_id, direction)
+            if app and unique and all(self._is_usable(app, d) for d in unique):
                 return self._with_reserved(app)
-            raise AdvanceMissingError(f"事前申请 {app_id} 不存在或已失效")
+            raise AdvanceMissingError("事前申请不存在或已失效")
         common: dict | None = None
         for d in unique:
             apps = {a["app_id"]: a for a in self._storage.find_active_advances(employee_id, direction, d)}

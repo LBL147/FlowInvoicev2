@@ -30,6 +30,7 @@ class TravelModule(BusinessModule):
                     ("process_batch", nodes["process_batch"]),
                     ("match_advance", nodes["match_advance"]),
                     ("check_compliance", nodes["check_compliance"]),
+                    ("collect_evidence", nodes["collect_evidence"]),
                     ("build_approval_chain", nodes["build_approval_chain"]),
                 ],
             )

@@ -1,4 +1,4 @@
-// S03A 真实浏览器验收。Node 22+，运行 node qa/browser_session.cjs <前端构建目录或 --dev>。
+// S06 真实浏览器验收。node qa/browser_session.cjs <前端构建目录或 --dev> [--approval]。
 const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
@@ -103,16 +103,208 @@ async function verify(browser, directory, output) {
   await shot("03-refresh");
   passed("刷新恢复身份");
 
+  const get = (url) => context.request.get(base + url);
+  const submit = () => button(/提交报销，交给/).click();
+  const selectAdvance = async () => {
+    await page.locator(".ant-select-selector").click();
+    await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
+  };
+  // 业务：主案例独占新批次，保留原有分两单的 S03/S04 回归路径。
+  if (process.argv.includes("--approval")) {
+    const read = async (url) => {
+      const response = await get(url);
+      assert.equal(response.status(), 200);
+      return response.json();
+    };
+    const post = async (url, data) => context.request.post(base + url, {
+      headers: { "X-CSRF-Token": (await read("/api/auth/me")).csrf_token }, data,
+    });
+    const files = manifest.tickets.map((t) => path.join(directory, "tickets", t.file));
+    // 业务：独立出纳会话只读列表，按单核对待付、已付，历史直报只进入已付基线。
+    const finance = await browser.newContext();
+    const auth = await finance.request.post(base + "/api/auth/login", { data: { username: "3001", password } });
+    assert.equal(auth.status(), 200);
+    async function financeTotals() {
+      const response = await finance.request.get(base + "/api/requests");
+      assert.equal(response.status(), 200);
+      const rows = await response.json();
+      const sum = (status) => rows.filter((r) => r.status === status)
+        .reduce((cents, r) => cents + Math.round(r.amount * 100), 0) / 100;
+      return { approved: sum("approved"), paid: sum("paid") };
+    }
+    results.baseline = await financeTotals();
+    assert.deepEqual(results.baseline, { approved: 0, paid: 260 });
+    step = "四票同时提交";
+    await page.locator('input[type="file"]').setInputFiles(files);
+    await selectAdvance();
+    await page.getByPlaceholder("如：上海客户拜访往返高铁").fill("上海客户拜访往返及住宿");
+    await shot("05-selection");
+    const main = await (await checkStatus("/api/reimburse", 200, submit)).json();
+    const rid = main.request_id;
+    const pathMain = "/api/requests/" + rid;
+    assert.equal(main.advance_application.app_id, manifest.app_id);
+    assert.equal(main.employee_dept_snapshot, "销售部");
+    assert.deepEqual(main.approval_chain.map((a) => a.id), ["2001", "4001"]);
+    const amounts = main.tickets.map((t) => t.invoice_data.amount);
+    assert.deepEqual(amounts, [528.5, 1021.5, 450]);
+    assert.equal(main.total_amount, 2000);
+    assert.equal(main.rejected.length, 1);
+    assert.equal(main.rejected[0].category, "duplicate_invoice");
+    assert.equal(main.rejected[0].amount, 260);
+    const failedChecks = main.compliance_checks.filter((c) => !c.passed);
+    assert.equal(failedChecks.length, 2);
+    assert.equal(main.policy_version, "travel-demo-v1");
+    const report = main.risk_report;
+    assert.deepEqual([report.review_count, report.notice_count], [2, 0]);
+    assert.deepEqual(report.items.map((i) => [i.rule_id, i.action, i.difference]), [
+      ["T01", "comment_required", "150.00"], ["BUD01", "comment_required", "200.00"], ["T02", "passed", null],
+    ]);
+    assert.deepEqual(report.evidence_refs, [1, 2, 3, 4].map((n) => rid + "#" + n));
+    assert.equal(main.rejected[0].active_invoice_check, "duplicate");
+    assert.equal(main.rejected[0].mock_verification, "passed");
+    await text("需批注 2 项 · 提示 0 项 · 拒收 1 张").waitFor();
+    await text("travel-demo-v1").waitFor();
+    passed("逐票引用与版本、模拟验真和活动查重、住宿超标 150 和预算超额 200 分列");
+    results.main = { request_id: rid, app_id: manifest.app_id, amounts, rejected: main.rejected[0].amount,
+      total: main.total_amount, checks: failedChecks.map((c) => c.detail), stages: [] };
+    await text(rid).scrollIntoViewIfNeeded();
+    await shot("06-submitted");
+    await page.locator(".status").filter({ hasText: "需批注" }).first().evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const evidence = page.locator(".request-detail .risk-evidence");
+    for (const amount of ["¥150.00", "¥200.00"]) {
+      const value = evidence.getByText(amount, { exact: true });
+      assert.equal(await value.evaluate((el) => getComputedStyle(el).display), "inline-block");
+    }
+    await shot("07-checks");
+    await page.getByText("C-住宿数电票.xml", { exact: true }).last().evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await shot("07-tickets");
+    assert.equal((await post(pathMain + "/decide", { action: "approve" })).status(), 403);
+    passed("张三显式关联申请，四票同单 3 入审、1 重复、两项需批注，员工自批 403");
+
+    async function reconcile(status, node, reserved, name) {
+      step = "申请对账 " + status + node;
+      const detail = await read(pathMain);
+      const app = (await read("/api/advances")).find((a) => a.app_id === manifest.app_id);
+      assert.equal(detail.status, status);
+      assert.equal(detail.current_step, node);
+      assert.equal(app.estimated_amount, 1800);
+      assert.equal(app.reserved_amount, reserved);
+      assert.equal(app.remaining_amount, 1800 - reserved);
+      assert.deepEqual(detail.allowed_actions, []);
+      const totals = await financeTotals();
+      assert.equal(totals.approved, status === "approved" ? 2000 : 0);
+      assert.equal(totals.paid, status === "paid" ? 2260 : 260);
+      results.main.stages.push({ status, node, reserved, remaining: app.remaining_amount, totals,
+        actors: (detail.approval_records ?? []).map((r) => r.actor) });
+      await menu("事前申请").click();
+      await text(manifest.app_id).waitFor();
+      if (reserved) await text("已超预算 200.00 元").waitFor();
+      await shot(name);
+      passed(name + " 占用 " + reserved + " 余额 " + app.remaining_amount);
+      await logout();
+    }
+    await reconcile("in_review", "review", 0, "08-review-budget");
+    await login("1002", employee);
+    step = "周八提交";
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "研发出差.txt", mimeType: "text/plain",
+      buffer: Buffer.from(fs.readFileSync(files[0], "utf8").replace(manifest.tickets[0].invoice_no,
+        manifest.batch + "-RD").replace("张三", "周八")),
+    });
+    await page.getByText("直接报销（未做事前申请）").click();
+    const rd = await (await checkStatus("/api/reimburse", 200, submit)).json();
+    results.rd_id = rd.request_id;
+    assert.equal(rd.employee_dept_snapshot, "研发部");
+    assert.equal(rd.approval_chain[0].id, "2003");
+    await text(rd.request_id).waitFor();
+    await logout();
+    for (const [id, own, other] of [["2003", rd.request_id, rid], ["2001", rid, rd.request_id]]) {
+      await login(id, ["审批中心"]);
+      step = "跨部门待办 " + id;
+      const todos = await read("/api/requests?approver_id=" + id);
+      assert.deepEqual(todos.map((r) => r.request_id), [own]);
+      assert.deepEqual(todos[0].allowed_actions, ["approve", "return"]);
+      assert.equal((await get("/api/requests/" + other)).status(), 404);
+      assert.equal((await post("/api/requests/" + other + "/decide", { action: "approve" })).status(), 404);
+      await text(own).waitFor();
+      await shot("09-todo-" + id);
+      await logout();
+    }
+    await login("4001", ["审批中心"]);
+    assert.equal((await post(pathMain + "/decide", { action: "approve" })).status(), 404);
+    await logout();
+    passed("两部门各一条待办，经理交叉查询和处理均 404，提前终审 404");
+
+    for (const [id, comment, next] of [
+      ["2001", "住宿超标 150 元，预算超额 200 元，已核实出差需要，同意特批", "leader_decision"],
+      ["4001", "核对两项超额，批准整单 2,000 元", "done"],
+    ]) {
+      await login(id, ["审批中心"]);
+      step = "两级审批 " + id;
+      await button("查看并处理").click();
+      const approve = button(/批\s*准/);
+      await approve.click({ trial: true });
+      await checkStatus(pathMain + "/decide", 400, () => approve.click());
+      await page.getByText(/批准前请填写审批意见/).waitFor();
+      await shot("10-empty-" + id);
+      await page.locator(".ant-modal textarea").fill(comment);
+      await page.locator(".ant-message-notice").waitFor({ state: "hidden" });
+      await shot("11-opinion-" + id);
+      const result = await (await checkStatus(pathMain + "/decide", 200, () => approve.click())).json();
+      assert.equal(result.current_step, next);
+      assert.equal(result.decision.actor, id);
+      assert.deepEqual(result.allowed_actions, []);
+      await page.locator(".ant-modal").waitFor({ state: "hidden" });
+      assert.equal((await get(pathMain)).status(), 200);
+      passed(id + " 空意见 400，补填后推进，已处理单可查");
+      await logout();
+      await login("1001", employee);
+      if (id === "2001") await reconcile("in_review", next, 0, "12-leader-budget");
+      else {
+        assert.equal((await post(pathMain + "/pay", {})).status(), 403);
+        await reconcile("approved", next, 2000, "13-approved-budget");
+      }
+    }
+    await login("3001", ["出纳端"]);
+    step = "模拟付款对账";
+    assert.equal((await post(pathMain + "/decide", { action: "approve" })).status(), 403);
+    assert.deepEqual((await read(pathMain)).allowed_actions, ["pay"]);
+    await text(rid).waitFor();
+    await button(/查\s*看/).first().click();
+    const payButton = button("确认模拟打款");
+    await payButton.click({ trial: true });
+    await shot("14-cashier");
+    const paid = await (await checkStatus(pathMain + "/pay", 200, () => payButton.click())).json();
+    assert.equal(paid.status, "paid");
+    assert.deepEqual(paid.risk_report, report);
+    // 作用：存出纳授权视图，不保存登录态、原件或其他单号。
+    const sample = JSON.stringify(paid, null, 2);
+    assert.ok(!/file_path|object_key|file_key|csrf|password|cookie|[a-z]:\\\\/i.test(sample));
+    assert.ok(!sample.includes(manifest.history_request_id) && !sample.includes(rd.request_id));
+    fs.writeFileSync(path.join(output, "paid-response.json"), sample + "\n", { flag: "wx" });
+    assert.equal((await post(pathMain + "/pay", {})).status(), 403);
+    assert.deepEqual((await read(pathMain)).approval_records.map((r) => r.actor), ["2001", "4001", "3001"]);
+    await page.getByText(/已打款（2）/).click();
+    await text(rid).waitFor();
+    await shot("15-paid");
+    passed("出纳审批和员工付款均 403，出纳付款成功，重复付款 403，仅一条付款记录");
+    await logout();
+    await login("1001", employee);
+    await reconcile("paid", "done", 2000, "16-paid-budget");
+    await finance.close();
+    assert.deepEqual(errors, []);
+    fs.writeFileSync(path.join(output, "checks.json"), JSON.stringify(results, null, 2) + "\n");
+    return;
+  }
+
   step = "上传和 403";
   const file = path.join(directory, "tickets", manifest.tickets[0].file);
   await page.locator('input[type="file"]').setInputFiles(file);
   await page.getByPlaceholder("如：上海客户拜访往返高铁").fill("上海客户拜访往返高铁");
-  await page.locator(".ant-select-selector").click();
-  await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
+  await selectAdvance();
   // 作用：只在第一次上传去掉请求头，403 由真实后端返回。再次点击走未修改的浏览器请求。
   await page.route("**/api/reimburse", (route) =>
     route.continue({ headers: { ...route.request().headers(), "x-csrf-token": undefined } }), { times: 1 });
-  const submit = () => button(/提交报销，交给/).click();
   await checkStatus("/api/reimburse", 403, submit);
   await page.getByText(/操作被拒绝.*CSRF/).waitFor();
   await shot("04-forbidden");
@@ -142,6 +334,26 @@ async function verify(browser, directory, output) {
   assert.equal((await popup.locator("body").innerText()).trim(), source.toString("utf8").replaceAll("\r\n", "\n").trim());
   await popup.close();
   passed("同源中文文件名原件新标签预览");
+  step = "本人原件和任务范围";
+  const empty = async (url) => {
+    const response = await get(url);
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).length, 0);
+  };
+  await empty("/api/submissions");
+  const wrongKey = history + "/originals/" + encodeURIComponent(detail.tickets[0].invoice_input.object_key);
+  assert.equal((await get(wrongKey)).status(), 404);
+  // 业务：同步演示库不产生任务，单独放入一条无主单的失败快照，读写仍经真实会话接口。
+  const { DatabaseSync } = require("node:sqlite");
+  const fixture = new DatabaseSync(path.join(directory, "flowinvoice.db"));
+  const failed = "S06-FAILED";
+  fixture.prepare("INSERT INTO submissions(request_id,snapshot,status,attempts,created_at,updated_at) " +
+    "VALUES (?,?,'failed',3,?,?)").run(failed, JSON.stringify([{ employee_id: "1001" }]), manifest.date, manifest.date);
+  fixture.close();
+  const job = "/api/submissions/" + failed;
+  assert.equal((await (await get(job)).json()).status, "failed");
+  assert.equal((await get("/api/requests/" + failed)).status(), 404);
+  passed("1001 空任务列表、无主单失败快照可查，同一员工跨单原件键 404");
   step = "同源标签页清理";
   const sibling = await context.newPage();
   await sibling.goto(base);
@@ -162,6 +374,22 @@ async function verify(browser, directory, output) {
   passed("退出 204，详情、原件及刷新 me 401");
 
   await login("1002", employee);
+  step = "A02 跨员工访问";
+  for (const url of ["/api/requests", "/api/advances", "/api/submissions"]) {
+    await empty(url);
+    await empty(url + "?employee_id=1001");
+  }
+  await empty("/api/requests?status=in_review&approver_id=2001");
+  assert.equal((await get(request)).status(), 404);
+  assert.equal((await context.request.get(originalUrl)).status(), 404);
+  assert.equal((await get(job)).status(), 404);
+  const headers = { "X-CSRF-Token": (await (await get("/api/auth/me")).json()).csrf_token };
+  assert.equal((await context.request.post(base + job + "/retry", { headers })).status(), 404);
+  for (const link of [{ app_id: manifest.app_id }, { parent_request_id: detail.request_id }]) {
+    const multipart = { ...link, file: { name: manifest.tickets[0].file, mimeType: "text/plain", buffer: source } };
+    assert.equal((await context.request.post(base + "/api/reimburse", { headers, multipart })).status(), 404);
+  }
+  passed("A02 周八无筛选与指定张三、指定复核人列表均为空，详情、原件、关联申请或原单、任务查询和重试均 404");
   step = "切换账号";
   assert.equal(await page.getByPlaceholder("如：上海客户拜访往返高铁").inputValue(), "");
   assert.equal(await page.locator(".ant-upload-list-item").count(), 0);
@@ -188,7 +416,6 @@ async function verify(browser, directory, output) {
   passed("切换员工后无旧表单、文件、详情和列表");
   step = "会话到期";
   // 业务：只缩短本次随机新批次内周八的会话，轮询收到真实 401 后应卸载业务树。
-  const { DatabaseSync } = require("node:sqlite");
   const db = new DatabaseSync(path.join(directory, "flowinvoice.db"));
   assert.equal(db.prepare("UPDATE auth_sessions SET expires_at=0 WHERE employee_id='1002'").run().changes, 1);
   db.close();
@@ -202,6 +429,8 @@ async function verify(browser, directory, output) {
 
   await login("2001", ["审批中心"]);
   step = "复核人待办";
+  assert.equal((await context.request.get(originalUrl)).status(), 200);
+  assert.equal((await get(job)).status(), 404);
   await button("查看并处理").first().click();
   const approve = button(/批\s*准/);
   await approve.scrollIntoViewIfNeeded();
@@ -213,16 +442,27 @@ async function verify(browser, directory, output) {
   }));
   const approved = await checkStatus(request + "/decide", 200, () => approve.click());
   assert.equal((await approved.json()).decision.actor, "2001");
+  assert.equal((await get(request)).status(), 200);
+  assert.ok((await (await get("/api/requests?status=approved")).json()).some((r) => r.request_id === detail.request_id));
+  await empty("/api/requests?approver_id=2001");
+  passed("李四待办原件 200、任务 404，批准后可查已处理单且待办为空");
   await page.locator(".ant-modal").waitFor({ state: "hidden" });
   await logout();
   await login("4001", ["审批中心"]);
+  assert.equal((await get(request)).status(), 404);
+  assert.equal((await context.request.get(originalUrl)).status(), 404);
   await text("暂无待办").waitFor();
   await shot("10-leader");
   await logout();
   await login("2003", ["审批中心"]);
+  assert.equal((await get(request)).status(), 404);
+  await empty("/api/requests?employee_id=1001");
   await text("暂无待办").waitFor();
   await logout();
   await login("3001", ["出纳端"]);
+  assert.equal((await context.request.get(originalUrl)).status(), 404);
+  assert.ok(!(await (await get(request)).text()).includes("object_key"));
+  passed("未参与审批的孙七、吴九查单 404，赵六可见待付单但无原件键且下载 404");
   await page.getByText(/已打款（1）/).waitFor();
   await shot("11-cashier");
   step = "确认模拟付款";
@@ -267,8 +507,7 @@ async function verify(browser, directory, output) {
   step = "多票及状态";
   await page.locator('input[type="file"]').setInputFiles(
     manifest.tickets.slice(1).map((ticket) => path.join(directory, "tickets", ticket.file)));
-  await page.locator(".ant-select-selector").click();
-  await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
+  await selectAdvance();
   const multi = await (await checkStatus("/api/reimburse", 200, submit)).json();
   assert.equal(multi.total_amount, 1471.5);
   assert.equal(multi.rejected.length, 1);
@@ -435,7 +674,7 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = "s03a-browser-" + randomBytes(5).toString("hex");
+  const name = "s06-browser-" + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
   const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts"],
@@ -445,7 +684,7 @@ async function main() {
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve("output/playwright/s03a");
+  const evidence = path.resolve("output/playwright/s06");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。

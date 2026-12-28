@@ -114,6 +114,7 @@ body { margin: 0; }
 .request-modal .ant-modal-footer { flex: none; margin-top: 0; max-height: 46dvh; overflow: auto; }
 .decision { display: grid; gap: 8px; text-align: left; padding-top: 12px; border-top: 1px solid var(--ant-color-border-secondary); }
 .request-detail { overflow-wrap: anywhere; }
+.request-detail .risk-evidence .money { display: inline-block; }
 .request-detail .ant-list-item { gap: 12px; justify-content: flex-start; }
 .request-detail .ant-descriptions-item-label { white-space: nowrap; }
 .request-detail .ant-descriptions-item-content .money { margin-left: auto; }

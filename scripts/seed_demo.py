@@ -7,6 +7,7 @@ import sys
 from datetime import date, timedelta
 from getpass import getpass
 from pathlib import Path
+from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,18 +120,19 @@ def seed_batch(directory: Path, today: date, *, with_accounts: bool = False) -> 
     """先建唯一的出差申请，再通过现有流程办结历史直报，保留目标单待提交。"""
     # 作用：直接从测试调用也必须先验证配置，不能只在命令行入口做隔离。
     configure_demo(directory)
+    from app.adapters.org import load_org_data
     from app.api.service import decide, pay, start_reimbursement
+    from app.shared.access import permissions_for_roles
     from app.container import build_container
     from app.core.config import DEMO_EMPLOYEE_ID
     from app.core.ids import new_request_id
 
     container = build_container()
     # 业务：只在显式创建新演示批次时初始化口令，启动已有批次不需要再次提供。
+    roles = load_org_data()["account_roles"]
     if with_accounts:
-        from app.adapters.org import load_org_data
-
         password = read_demo_password()
-        container.access.seed_demo_accounts(load_org_data()["account_roles"], password)
+        container.access.seed_demo_accounts(roles, password)
     # 业务：先于 FastAPI lifespan 建立覆盖当天的申请，防止自动补入 2,000 元默认申请。
     advance = container.advances.create(
         employee_id=DEMO_EMPLOYEE_ID, direction="travel", start_date=today.isoformat(),
@@ -152,8 +154,13 @@ def seed_batch(directory: Path, today: date, *, with_accounts: bool = False) -> 
     state = start_reimbursement(container, {**invoice.to_dict(), "file_name": history.name}, request_id)
     if state["process_status"] != "in_review":
         raise RuntimeError(f"历史票未进入审批：{state.get('return_reason')}")
-    decide(container, request_id, "approve", "历史票据核对通过", state["approval_chain"][0]["id"])
-    pay(container, request_id, "历史直报模拟付款", container.users.get_approver("财务")["id"])
+    # 作用：仅离线种历史单时从组织配置解析身份和权限，无账号批次也走同一服务授权。
+    def participant(employee_id):
+        """取演示历史单参与人的初始权限。"""
+        return SimpleNamespace(employee_id=employee_id, permissions=permissions_for_roles(roles[employee_id]))
+
+    decide(container, request_id, "approve", "历史票据核对通过", participant(state["approval_chain"][0]["id"]))
+    pay(container, request_id, "历史直报模拟付款", participant(container.users.get_approver("财务")["id"]))
 
     # 作用：最后写清单，初始化失败时保留现场，不把半成品当作可启动批次。
     manifest = {

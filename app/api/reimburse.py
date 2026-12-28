@@ -8,11 +8,14 @@ from fastapi.responses import JSONResponse, Response
 
 from app.api.auth import CurrentUser, check_business_session, require_permission
 from app.api.schemas import DecideRequest, PayRequest, RequestDetail, RequestSummary, SubmissionStatus
-from app.api.service import _live_state, _submission_status, decide, pay, request_view, retry_submission, start_reimbursement
+from app.api.service import (
+    _live_state, _submission_status, decide, pay, request_view, retry_submission, start_reimbursement,
+)
 from app.container import Container
 from app.core.config import ASYNC_ENABLED
 from app.core.ids import new_request_id
 from app.core.uploader import UploadValidationError
+from app.shared.access import allowed_actions, can_read_original, can_read_request
 
 router = APIRouter(prefix="/api", tags=["报销"], dependencies=[Depends(check_business_session)])
 
@@ -34,11 +37,28 @@ _CONTENT_TYPES = {
 MAX_BATCH_FILES = 10
 
 
-def _snapshot_employee(snapshot) -> str:
-    """从任务快照取申报人工号：#A 快照=list[每票 meta]（首票=请求级共享字段源）；旧任务为单 dict"""
-    if isinstance(snapshot, list):
-        return (snapshot[0] or {}).get("employee_id", "") if snapshot else ""
-    return (snapshot or {}).get("employee_id", "")
+def _check_links(container: Container, user: CurrentUser, meta: dict) -> None:
+    """上传落盘前和旧任务重新投递前，检查原单和预算关联。"""
+    if parent_id := meta.get("parent_request_id"):
+        require_permission(user, "reimburse.resubmit")
+        try:
+            container.access.check_parent(user, parent_id)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    # 业务：直报不挂预算，日期有效性仍由图根据实际票面判断。
+    if meta.get("mode") != "direct" and meta.get("app_id"):
+        if not container.advances.get_for_employee(meta["app_id"], user.employee_id, meta.get("direction", "")):
+            raise HTTPException(404, "事前申请不存在")
+
+
+def _visible_submission(container: Container, user: CurrentUser, request_id: str) -> dict:
+    """查询和重试共用归属检查，在读取状态或失败原因之前隐藏他人任务。"""
+    row = container.storage.get_submission(request_id)
+    if not row or not container.access.can_read_submission(user, row):
+        raise HTTPException(404, "异步提交任务不存在")
+    return row
 
 
 def _container(request: Request) -> Container:
@@ -50,10 +70,12 @@ def _submit_uploads(container, uploads: list[UploadFile], meta: dict) -> list[di
     """逐个上传文件 → 对象存储持久化 + 解析为标准输入 DTO 列表（每元素 = 单张票的上传 meta）"""
     inputs = []
     for uf in uploads:
-        parsed = container.uploader.save_and_parse(uf.file, uf.filename, **meta)
+        # 作用：仅保留展示名，避免浏览器上传路径进入原件键、消息和证据。
+        filename = Path((uf.filename or "").replace("\\", "/")).name
+        parsed = container.uploader.save_and_parse(uf.file, filename, **meta)
         item = parsed.to_dict()
         # 作用：把原始文件名透传给批引擎（被拒票展示名用；DTO 无此字段，挂在自由 dict 上）
-        item["file_name"] = uf.filename
+        item["file_name"] = filename
         inputs.append(item)
     return inputs
 
@@ -66,17 +88,17 @@ def _submit_uploads(container, uploads: list[UploadFile], meta: dict) -> list[di
     description="""
 报销人上传发票，启动 Agent 自动闭环。
 
-**Agent 自动完成**：识别票面 → 验真 → 匹配事前申请 → 合规检查（引用 RAG 制度依据）→ 生成审批链 → 生成审核总结 → 通知审核人员，然后**挂起等待人工复核**。
+**Agent 自动完成**：识别票面 → 模拟验真与活动票号查重 → 匹配事前申请 → 合规检查（引用 RAG 制度依据）→ 生成审批链 → 生成审核总结 → 通知审核人员，然后**挂起等待人工复核**。
 
 **入参**：上传发票文件 + 申报金额 + 报销模式 + 关联出差申请（可空，自动匹配）等表单；`direction` 为系统内部费用类型组路由键（当前固定 `travel`=差旅费用组，用户端不选择，多组并存后由系统按票据归类）。
 
 **报销模式**（`mode`）：默认 `advance`=关联事前申请（差旅行程票挂到已批出差申请、占用预算池）；选 `direct`=直接报销（未做事前申请，凭票直报、不进预算池）。
 
-**返回**：`request_id`（后续审批都靠它）+ `current_step=review`（已挂起在审核复核）+ `summary`（Agent 审核总结）+ `approval_chain`（审批角色链）。
+**返回**：入审时返回 `request_id`、`current_step=review` 和实际 `approval_chain`。缺少直属上级或申请人自批时，返回 `returned` 与补正建议，释放本单票号。
 
 **异步模式**：启用 `FLOWINVOICE_ASYNC=1` 后提交返回 `202` + 任务状态（pending），实际处理在 Celery worker 中进行。
 
-> **Demo 样例**：项目 `demo/样例-火车票.txt`，方向 `travel`、员工 `1001`、金额 `528.50`，启动服务时已种入覆盖今天的差旅事前申请，提交即可走通。
+> 演示请从本批 tickets 目录选择模拟票，显式关联本批 1,800.00 元申请。
 """,
 )
 def submit_reimburse(
@@ -95,18 +117,6 @@ def submit_reimburse(
     """报销端：上传发票（1..10 张）→ 启动 Agent 闭环（返回首个挂起点，等待审核人员复核）"""
     require_permission(user, "reimburse.submit")
     container = _container(request)
-    # 作用：#89 退回重提留痕——关联原单仅限已退回/作废（发票池已释放、可改后重提）；
-    #       校验放上传前，避免无效关联时白落盘
-    if parent_request_id:
-        require_permission(user, "reimburse.resubmit")
-        parent = container.storage.get_request(parent_request_id)
-        if parent is None:
-            raise HTTPException(status_code=400, detail=f"关联的原报销单不存在: {parent_request_id}")
-        if parent.get("process_status") not in ("returned", "voided"):
-            raise HTTPException(
-                status_code=400,
-                detail=f"仅可关联已退回/已作废的原报销单（当前状态: {parent.get('process_status', '')}）",
-            )
     # 作用：兼容两种调用面（file 单票 / files 多票）；两者皆空 → 400
     uploads = files or ([file] if file is not None else [])
     if not uploads:
@@ -121,10 +131,11 @@ def submit_reimburse(
         # 业务：整批共用会话工号，同步图和异步任务快照走同一份输入。
         "employee_id": user.employee_id,
         "mode": mode,
-        "app_id": app_id,
+        "app_id": "" if mode == "direct" else app_id,
         "parent_request_id": parent_request_id,
         "declared_amount": declared_amount if len(uploads) == 1 else 0.0,
     }
+    _check_links(container, user, meta)
     # 作用：上传解析为统一 DTO 列表（跨业务复用），再注入图；文件类型/大小非法 → 400（#65）
     try:
         invoice_inputs = _submit_uploads(container, uploads, meta)
@@ -136,7 +147,7 @@ def submit_reimburse(
     #       同步模式返回完整详情（历史行为不变）；入队失败降级同步时仍 202，任务行已对齐实际结果
     if ASYNC_ENABLED:
         return JSONResponse(status_code=202, content=result, headers={"Cache-Control": "no-store"})
-    return request_view(container, result)
+    return request_view(container, result, user)
 
 
 @router.get(
@@ -151,12 +162,10 @@ def submit_reimburse(
 同步模式（默认）提交即返回完整详情，不会产生任务行 → 本接口 404。
 """,
 )
-def get_submission_status(request: Request, request_id: str):
+def get_submission_status(request: Request, request_id: str, user: CurrentUser):
     """任务状态查询：pending/processing/succeeded/failed + 重试次数 + 失败原因（供前端轮询/展示）"""
     container = _container(request)
-    sub = container.storage.get_submission(request_id)
-    if sub is None:
-        raise HTTPException(status_code=404, detail="异步提交任务不存在（同步模式提交不会产生任务行）")
+    sub = _visible_submission(container, user, request_id)
     return SubmissionStatus(**_submission_status(sub))
 
 
@@ -168,7 +177,7 @@ def get_submission_status(request: Request, request_id: str):
 异步模式任务列表——报销端"我的单据"展示**处理失败的任务**用（失败任务不产生报销单，
 只有这里能看见，可重试）。
 
-- `employee_id`：只看某申报人的任务（submissions.snapshot 内含申报人工号）
+- `employee_id`：仅可收窄本人任务范围，其他员工返回空列表
 - `status`：`pending` / `processing` / `succeeded` / `failed`
 
 同步模式提交不产生任务行 → 列表为空。
@@ -176,15 +185,18 @@ def get_submission_status(request: Request, request_id: str):
 )
 def list_submission_status(
     request: Request,
+    user: CurrentUser,
     employee_id: str | None = None,
     status: str | None = None,
 ):
-    """任务列表（按 snapshot 内申报人过滤——任务行无独立 employee 列，快照即权威）"""
+    """仅返回快照属于本人且与已有主单一致的任务。"""
     container = _container(request)
-    rows = container.storage.list_submissions(status=status)
-    if employee_id:
-        rows = [r for r in rows if _snapshot_employee(r.get("snapshot")) == employee_id]
-    return [SubmissionStatus(**_submission_status(r)) for r in rows]
+    if employee_id and employee_id != user.employee_id:
+        return []
+    return [
+        _submission_status(row) for row in container.storage.list_submissions(status=status)
+        if container.access.can_read_submission(user, row)
+    ]
 
 
 @router.post(
@@ -203,10 +215,13 @@ def retry_failed_submission(request: Request, request_id: str, user: CurrentUser
     """失败任务重试入口：仅 failed → pending 重新投递"""
     require_permission(user, "reimburse.submit")
     container = _container(request)
+    sub = _visible_submission(container, user, request_id)
+    snapshot = sub["snapshot"]
+    # 业务：首票可能拒收，后续匹配会读取第一张入审票的关联，旧任务需逐张复核。
+    for item in snapshot if isinstance(snapshot, list) else [snapshot]:
+        _check_links(container, user, item)
     try:
-        result = retry_submission(container, request_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        result = retry_submission(container, sub)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return SubmissionStatus(**result)
@@ -222,10 +237,12 @@ def retry_failed_submission(request: Request, request_id: str, user: CurrentUser
 
 | 当前步骤 | 可用动作 | 结果 |
 |---|---|---|
-| `review`（审核人员复核） | `approve` | 批准 → 挂起到领导决策（并给领导发邮件） |
+| `review`（审核人员复核） | `approve` | 有效金额低于 2,000 元直接批准，达到 2,000 元转总经理终审并发送模拟邮件 |
 | `review`（审核人员复核） | `return` | 退回 → 报销单 `returned`，通知报销人修改重提 |
 | `leader_decision`（领导决策） | `approve` | 最终批准 → 单据 `approved`，通知财务出纳付款 |
 | `leader_decision`（领导决策） | `void` | 作废 → 单据 `voided`，通知全部审批链角色 |
+
+合规检查有未通过项时，两级批准都必须填写审批意见（特批理由），空白返回 400。未登录 401，无权执行 403，不可见单据 404。
 
 **幂等**：单据已终态且本次决策与已记录完全一致（双击 / 客户端重试）→ 直接返回当前状态，不二次推进、不重发通知。
 
@@ -242,28 +259,22 @@ def decide_request(
 ):
     """审批决策：审核人员 approve/return；领导 approve/void（实时态校验收敛在 service.decide）"""
     require_permission(user, "review.decide", "leader.decide")
-    # 业务：路由层只做"存在性 + 错误映射"（#B）——允许动作/幂等闸/实时步判定全在 decide 内一处完成，
-    #       避免路由按落后的行拦截/放行架空实时态校验；存在性用实时态（checkpoint 在、行缺失也算存在）
     container = _container(request)
-    if _live_state(container, request_id) is None:
-        raise HTTPException(status_code=404, detail="报销单不存在")
-    # 业务：decide 内决策人必须与审批链当前步骤角色一致（越权 → 403）；
-    #       批准软闸门未通过项须填意见（#88，抛 ValueError → 400，非 500）
     try:
-        result = decide(container, request_id, body.action, body.comment, user.employee_id)
+        result = decide(container, request_id, body.action, body.comment, user)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return request_view(container, result)
+    return request_view(container, result, user)
 
 
 @router.post(
     "/requests/{request_id}/pay",
     response_model=RequestDetail,
-    summary="出纳打款（出纳端 · 审批通过后）",
+    summary="确认模拟付款（出纳端 · 审批通过后）",
     description="""
-出纳在**审批通过（`approved`）**后确认打款，单据转为 `paid` 并通知报销人到账。
+出纳在**审批通过（`approved`）**后确认模拟付款，单据转为 `paid` 并通知报销人。重复确认返回 403，不重复记账。
 
 **业务边界**：审批≠支付——审批链角色只批准不碰钱；打款是财务域动作，仅出纳（角色"财务"）可执行，越权 → 403。
 
@@ -282,12 +293,12 @@ def pay_request(
     require_permission(user, "payment.confirm")
     container = _container(request)
     try:
-        result = pay(container, request_id, body.comment, user.employee_id)
+        result = pay(container, request_id, body.comment, user)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
-    return request_view(container, result)
+    return request_view(container, result, user)
 
 
 @router.get(
@@ -295,18 +306,20 @@ def pay_request(
     response_model=RequestDetail,
     summary="查询报销单详情",
     description="""
-查看单个报销单的完整状态：流程进度、Agent 审核总结、合规检查结果、审批链、以及所有**通知 / 邮件留痕**。
+查看授权报销单的流程、审核总结、合规检查结果和审批链，仅返回本人的通知及邮件。
 
 报销端刷新"我的单据"、审核端加载复核页都用它。`paused=true` 表示当前正等着某个人操作。
 """,
 )
-def get_request_detail(request: Request, request_id: str):
-    """状态查询：报销单全量视图（含通知/邮件留痕）"""
+def get_request_detail(request: Request, request_id: str, user: CurrentUser):
+    """按登录身份投影单据及其可见留痕。"""
     container = _container(request)
-    state = container.storage.get_request(request_id)
+    state = container.access.get_visible_request(
+        user, request_id, resolve=lambda row: _live_state(container, request_id, row),
+    )
     if state is None:
         raise HTTPException(status_code=404, detail="报销单不存在")
-    return request_view(container, state)
+    return request_view(container, state, user)
 
 
 def _allowed_original_keys(state: dict) -> set[str]:
@@ -333,24 +346,25 @@ def _allowed_original_keys(state: dict) -> set[str]:
     description="""
 按票据的 `object_key` 取发票原件字节返回（源文件权威副本在对象存储，本地临时缓存不可依赖）。
 
-**权限边界**：只放行**属于本单**的票（tickets/rejected 内的 object_key），伪造 key → 404；
+**权限边界**：须可见本单、有 originals.read 且原件键属于本单，校验失败统一 404。
 图片/PDF 按媒体类型内联预览（浏览器新标签直接打开），其余类型浏览器按下载处理（保留原文件名）。
 
 报销端查看自己的原件、审核端/领导端复核 Agent 结论时核对票面用。
 """,
 )
-def get_original(request: Request, request_id: str, object_key: str):
+def get_original(request: Request, request_id: str, object_key: str, user: CurrentUser):
     """发票原件字节（从对象存储取，不做本地缓存依赖；key 属本单才放行）"""
     container = _container(request)
-    state = container.storage.get_request(request_id)
-    if state is None:
-        raise HTTPException(status_code=404, detail="报销单不存在")
-    if object_key not in _allowed_original_keys(state):
-        raise HTTPException(status_code=404, detail="该原件不属于本报销单")
+    state = container.access.get_visible_request(
+        user, request_id, resolve=lambda row: _live_state(container, request_id, row),
+    )
+    # 作用：短路顺序保证不可见或无原件权时不枚举键、不访问对象存储。
+    if not state or not can_read_original(user, state) or object_key not in _allowed_original_keys(state):
+        raise HTTPException(404, "发票原件不存在")
     try:
         content = container.object_storage.get(object_key)
-    except Exception as exc:  # 对象不存在/MinIO 不可达 → 按不存在处理（不泄漏存在性细节）
-        raise HTTPException(status_code=404, detail=f"发票原件不存在或已被清理: {exc}")
+    except Exception:  # 作用：对象缺失或不可达时不暴露存储路径。
+        raise HTTPException(404, "发票原件不存在") from None
     # 媒体类型按扩展名；object_key = {时间戳}_{原文件名}（uploader），去掉时间戳前缀还原展示名
     name = object_key.split("_", 1)[-1]
     ext = Path(object_key).suffix.lower()
@@ -371,7 +385,7 @@ def get_original(request: Request, request_id: str, object_key: str):
     response_model=list[RequestSummary],
     summary="报销单列表",
     description="""
-报销单列表，支持按状态 / 申报人 / 待办审批人过滤（`in_review` / `returned` / `approved` / `paid` / `voided`）。
+报销单列表仅含本人、当前指派、本人已处理或出纳授权的待付与已付单。状态、申报人和待办审批人筛选只能缩小范围。
 
 - `employee_id`：只看某申报人的单据（报销端"我的单据"）
 - `approver_id`：只看当前步骤待该人审批的单据（审核端/领导端"待办"；review 步=链首审批人，leader_decision 步=链尾决策人）
@@ -381,11 +395,17 @@ def get_original(request: Request, request_id: str, object_key: str):
 )
 def list_requests(
     request: Request,
+    user: CurrentUser,
     status: str | None = None,
     employee_id: str | None = None,
     approver_id: str | None = None,
 ):
     """报销单列表（可按状态/申报人/待办审批人过滤；#70 数据隔离）"""
-    return _container(request).storage.list_requests(
+    container = _container(request)
+
+    return container.storage.list_requests(
         status, employee_id=employee_id, approver_id=approver_id,
+        resolve=lambda row: _live_state(container, row["request_id"], row),
+        visible=lambda state: can_read_request(user, state),
+        actions=lambda state: allowed_actions(user, state, container.users),
     )

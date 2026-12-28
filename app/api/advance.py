@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 
 from app.api.auth import CurrentUser, check_business_session, require_permission
 from app.api.schemas import AdvanceCreate, AdvanceDetail
+from app.shared.access import can_read_advance
 
 router = APIRouter(prefix="/api", tags=["事前申请"], dependencies=[Depends(check_business_session)])
 
@@ -52,10 +53,10 @@ def create_advance(request: Request, body: AdvanceCreate, user: CurrentUser):
 
 状态按**有效期实时判定**（#104）：`active`=未过 `valid_until`；`expired`=已过有效期（数据库不物理写 expired，匹配有效性由查询日期门保证）。
 
-报销端"我申请的事前单"、报销时选关联申请、审核端核对申请有效性时使用。
+仅返回本人申请。员工过滤条件不能扩大范围，审批只能查看授权报销单上的申请快照。
 """,
 )
-def list_advances(request: Request, status: str | None = None, employee_id: str | None = None):
+def list_advances(request: Request, user: CurrentUser, status: str | None = None, employee_id: str | None = None):
     """事前申请列表（可按派生状态/员工过滤，附预算占用：#91 预算池前端展示）
 
     状态语义（#104）：status 参数按 _effective_status 实时派生过滤——active=未过有效期、
@@ -67,6 +68,9 @@ def list_advances(request: Request, status: str | None = None, employee_id: str 
     items = container.storage.list_advances()
     out = []
     for a in items:
+        # 业务：仅查询本人的预算占用，客户端传入的员工号只能进一步缩小范围。
+        if not can_read_advance(user, a):
+            continue
         eff = _effective_status(a)
         if status and eff != status:
             continue

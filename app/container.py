@@ -137,6 +137,8 @@ def build_container(db_path=None) -> Container:
     # 作用：重启后序号续接已有单号，避免复用旧号（messages/emails 只追加，同号复用会让新单混入历史留痕）
     ids.seed_from_existing(
         [r["request_id"] for r in storage.list_requests()]
+        # 业务：失败或排队中的任务可能还没有主单，重启后也不能把任务号发给其他员工。
+        + [s["request_id"] for s in storage.list_submissions()]
         + [a["app_id"] for a in storage.list_advances()]
     )
     policies = PolicyLoader(POLICY_DIR)

@@ -11,7 +11,7 @@ import {
   Tag,
   Timeline,
 } from "antd";
-import type { RequestDetail } from "../api/types";
+import type { RequestDetail, RiskItem, TicketEvidence } from "../api/types";
 import { useRole } from "../context/RoleContext";
 import { originalUrl } from "../api/client";
 import { Money, remainingAmount } from "./Money";
@@ -35,12 +35,45 @@ function OriginalLink({ detail, objectKey }: { detail: RequestDetail; objectKey?
   );
 }
 
+/** 票池查重和模拟验真分列，早退时不臆测没有执行的检查。 */
+function TicketSource({ ticket }: { ticket: TicketEvidence }) {
+  if (!ticket.ticket_ref) return null;
+  const verify = { passed: "通过", failed: "未通过", skipped: "未执行" };
+  const pool = { unique: "未重复", duplicate: "已占用", skipped: "未执行" };
+  const methods: Record<string, string> = { regex: "文本提取", xml: "XML", ocr: "图片识别", llm: "模型提取" };
+  return (
+    <div style={{ color: "var(--ant-color-text-secondary)", overflowWrap: "anywhere" }}>
+      {ticket.method ? methods[ticket.method] ?? ticket.method : "未识别"}
+      {ticket.mock_verification && " · 模拟验真" + verify[ticket.mock_verification]}
+      {ticket.active_invoice_check && " · 活动票号" + pool[ticket.active_invoice_check]}
+    </div>
+  );
+}
+
+/** 只格式化后端结构化结果，两个维度的差额分别展示。 */
+function RiskValues({ item }: { item: RiskItem }) {
+  if (item.action === "not_applicable" || item.observed == null || item.limit == null) return null;
+  if (item.rule_id === "T02") return <>高铁 {item.observed}，可报至 {item.limit}</>;
+  if (item.rule_id === "R02") return (
+    <>申报 <Money value={Number(item.observed)} />，票面 <Money value={Number(item.face_amount)} />
+      ，差额 <Money value={Number(item.difference)} />（{(Number(item.ratio) * 100).toFixed(2)}%，阈值 {Number(item.limit) * 100}%）</>
+  );
+  if (item.rule_id !== "T01" && item.rule_id !== "BUD01") return null;
+  return (
+    <>{item.rule_id === "BUD01" ? "累计使用" : "单晚最高"} <Money value={Number(item.observed)} />
+      ，上限 <Money value={Number(item.limit)} />
+      {item.action === "comment_required" && <>，超出 <Money value={Number(item.difference)} /></>}</>
+  );
+}
+
 export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
   const inv = detail.invoice_data;
   const chain = detail.approval_chain ?? [];
   const records = detail.approval_records ?? [];
   const basis = detail.policy_basis ?? [];
-  const checks = detail.compliance_checks ?? [];
+  const report = detail.risk_report;
+  // 作用：含结构化证据的检查已在报告中展示，其余原检查与历史记录照常显示。
+  const checks = (detail.compliance_checks ?? []).filter((c) => !report || !c.rule_id);
   const advance = detail.advance_application;
   // #A 多票批：tickets = 被接受并入审的票（单票请求=1；老数据无 tickets → [] 走单票视图）
   const tickets = detail.tickets ?? [];
@@ -90,6 +123,7 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
           type="error"
           showIcon
           style={{ marginBottom: 12 }}
+          className="risk-evidence"
           message={`本次提交有 ${rejected.length} 张票据未通过（未进入审批）`}
           description={
             <List
@@ -98,7 +132,9 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
               renderItem={(r) => (
                 <List.Item>
                   <div>
-                    <StatusTag status="rejected" /> <b>{r.file_name || r.invoice_no || "票据"}</b>（{r.invoice_no || "未识别票号"}）{" "}
+                    <StatusTag status="rejected" /> {r.upload_index && <b>#{r.upload_index} {r.rule_id} </b>}<b>{r.file_name || r.invoice_no || "票据"}</b>（{r.invoice_no || "未识别票号"}）{" "}
+                    <Money value={r.amount} />
+                    <TicketSource ticket={r} />
                     {/* #93 被拒票也可核看原件（重传依据不只文字） */}
                     <OriginalLink detail={detail} objectKey={r.invoice_input?.object_key} />
                     <div style={{ whiteSpace: "pre-wrap", color: "var(--ant-color-text-secondary)" }}>
@@ -113,18 +149,45 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
         />
       )}
 
+      {report ? (
+        <Card className="risk-evidence" size="small" title="审核证据" style={{ marginBottom: 12 }}>
+          <b>需批注 {report.review_count} 项 · 提示 {report.notice_count} 项 · 拒收 {rejected.length} 张</b>
+          <List size="small" dataSource={report.items} renderItem={(item) => (
+            <List.Item>
+              <div>
+                {item.action === "not_applicable" ? <Tag>不适用</Tag> : <StatusTag status={item.action} />}
+                <b>{item.rule_id} {item.upload_index ? "第 " + item.upload_index + " 张" : "整单"}</b>{" "}
+                <RiskValues item={item} />
+                <div>{item.app_id && item.app_id + " · "}{item.basis} · {item.clause_ref}</div>
+                {["comment_required", "notice"].includes(item.action) && <div>{item.suggestion}</div>}
+              </div>
+            </List.Item>
+          )} />
+          <div><Tag color="blue">{detail.policy_version}</Tag>{report.policy.scope}，每晚上限 <Money value={report.policy.hotel_daily_limit} /></div>
+          <div>{report.policy.difference}{report.policy.exception}（{report.policy.clause_refs.exception}）</div>
+        </Card>
+      ) : !detail.policy_version && detail.summary && !rejected.some((r) => r.ticket_ref) ? (
+        <Alert type="info" message="旧版单据，仅保留原检查结果" style={{ marginBottom: 12 }} />
+      ) : null}
+
       {/* #A 多票批：票据明细表（票面合计 = 本单入审总额 = 审批链/预算/通知金额口径） */}
       {multi ? (
         <Card size="small" title={`票据明细（${tickets.length} 张入审）`} style={{ marginBottom: 12 }}>
           <Table
             size="small"
             scroll={{ x: 800 }}
-            rowKey={(_, i) => String(i)}
+            rowKey={(t) => t.ticket_ref ?? t.invoice_data.invoice_no}
             pagination={false}
             dataSource={tickets}
             columns={[
-              { title: "#", width: 40, render: (_, __, i) => i + 1 },
-              { title: "发票号码", dataIndex: ["invoice_data", "invoice_no"] },
+              { title: "#", width: 40, render: (_, t, i) => t.upload_index ?? i + 1 },
+              { title: "文件及发票号码", render: (_, t) => (
+                <div style={{ overflowWrap: "anywhere" }}>
+                  {t.file_name && <b>{t.file_name}</b>}
+                  <div>{t.invoice_data.invoice_no}</div>
+                  <TicketSource ticket={t} />
+                </div>
+              ) },
               { title: "类型", dataIndex: ["invoice_data", "invoice_type"] },
               { title: "开票日期", dataIndex: ["invoice_data", "date"], width: 110 },
               {
@@ -174,12 +237,15 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
               {inv.title}
             </Descriptions.Item>
           </Descriptions>
-          {inv.risk_flags?.map((f) => (
+          {tickets[0]?.upload_index && (
+            <div>第 {tickets[0].upload_index} 张 · {tickets[0].file_name}<TicketSource ticket={tickets[0]} /></div>
+          )}
+          {!report && inv.risk_flags?.map((f) => (
             <div key={f}><StatusTag status="notice" /> {f}</div>
           ))}
           {/* #93 单票（新模型票据仍在 tickets[0]）：原件查看/下载 */}
           <div style={{ marginTop: 8 }}>
-            <OriginalLink detail={detail} objectKey={tickets[0]?.invoice_input?.object_key} />
+            <OriginalLink detail={detail} objectKey={tickets[0]?.invoice_input?.object_key ?? detail.original_key ?? undefined} />
           </div>
         </Card>
       ) : null}
@@ -288,7 +354,7 @@ export function RequestDetailPanel({ detail }: { detail: RequestDetail }) {
                   size="small"
                   dataSource={[
                     ...detail.messages.map((m) => `[通知] ${m.to_role} | ${m.content}`),
-                    ...detail.emails.map((e) => `[邮件] → ${e.to} | ${e.subject}`),
+                    ...detail.emails.map((e) => `[邮件] → ${e.to_address} | ${e.subject}`),
                   ]}
                   renderItem={(item) => (
                     <List.Item>

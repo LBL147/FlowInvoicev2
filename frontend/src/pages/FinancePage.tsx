@@ -6,10 +6,8 @@ import { getRequest, listRequests, pay } from "../api/client";
 import type { RequestDetail } from "../api/types";
 import { RefreshButton, RequestModal, RequestTable } from "../components/RequestTable";
 import { useRecords } from "../components/useRecords";
-import { useRole } from "../context/RoleContext";
 
 export function FinancePage() {
-  const { can } = useRole();
   const { message } = AntApp.useApp();
   const [current, setCurrent] = useState<RequestDetail | null>(null);
   const [comment, setComment] = useState("");
@@ -34,7 +32,7 @@ export function FinancePage() {
     setActing(true);
     try {
       await pay(current.request_id, { comment });
-      message.success("已确认模拟打款，报销人已收到到账通知");
+      message.success("已记录模拟付款并通知报销人");
       setCurrent(null);
       reload();
     } catch (e) {
@@ -63,7 +61,7 @@ export function FinancePage() {
         )}
       </Card>
       <RequestModal detail={current} onClose={() => setCurrent(null)}>
-        {current?.status === "approved" && can("payment.confirm") && (
+        {current?.allowed_actions?.includes("pay") && (
           <div className="decision">
             <label htmlFor="comment">打款备注（可选）</label>
             <Input.TextArea id="comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)}

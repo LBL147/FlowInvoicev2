@@ -140,7 +140,7 @@ def build_router_graph(container):
             "process_status": "returned",
             "current_step": "done",
             "return_reason": reason,
-            "approval_records": _record(state, "审核人员", "return"),
+            "approval_records": _record(state, state["approval_chain"][0]["role"], "return"),
         }
 
     def void_node(state: dict) -> dict:
@@ -156,7 +156,7 @@ def build_router_graph(container):
             "process_status": "voided",
             "current_step": "done",
             "return_reason": reason,
-            "approval_records": _record(state, "领导", "void"),
+            "approval_records": _record(state, state["approval_chain"][-1]["role"], "void"),
         }
 
     # ================= 路由判定函数 =================

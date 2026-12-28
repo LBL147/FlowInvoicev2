@@ -14,12 +14,16 @@ from app.core.money import to_money
 from scripts.seed_demo import BATCHES, ROOT, configure_demo
 
 
-def test_default_directory():
-    """未指定批次时沿用原路径，只导入配置，不启动旧库。"""
+def test_default_directory(api_batch):
+    """在新批次内复制配置源码验证默认路径，子进程的项目根也与现场隔离。"""
+    sandbox = api_batch / "config_probe"
+    module = sandbox / "app/core/config.py"
+    module.parent.mkdir(parents=True, exist_ok=False)
+    module.write_bytes((ROOT / "app/core/config.py").read_bytes())
     subprocess.run(
         [sys.executable, "-c", "from app.core.config import DATA_DIR, PROJECT_ROOT; "
          "assert DATA_DIR == PROJECT_ROOT / 'data'"],
-        cwd=ROOT, env={**os.environ, "FLOWINVOICE_DATA_DIR": ""}, check=True,
+        cwd=sandbox, env={**os.environ, "PYTHONPATH": "", "FLOWINVOICE_DATA_DIR": ""}, check=True,
     )
 
 
@@ -85,6 +89,20 @@ def check_batch(directory: Path, stage: str, password: str):
             ).raise_for_status().json()
             request_id = result["request_id"]
 
+        report = result["risk_report"]
+        assert result["policy_version"] == "travel-demo-v1"
+        assert report["review_count"] == 2 and report["notice_count"] == 0
+        assert report["evidence_refs"] == [f"{request_id}#{i}" for i in range(1, 5)]
+        hotel, budget, rail = report["items"]
+        assert (hotel["rule_id"], hotel["upload_index"], hotel["observed"], hotel["limit"], hotel["difference"]) == (
+            "T01", 3, "450.00", "300.00", "150.00")
+        assert budget["rule_id"] == "BUD01" and budget["app_id"] == advance["app_id"]
+        assert (budget["reserved_amount"], budget["observed"], budget["difference"]) == ("0.00", "2000.00", "200.00")
+        assert rail["rule_id"] == "T02" and rail["observed"] == rail["limit"] == "二等座"
+        assert rail["grade"] == "普通员工" and rail["action"] == "passed"
+        assert result["tickets"][2]["field_sources"]["line_items"] == "xml"
+        assert result["tickets"][0]["method"] == "regex"
+        assert history_id not in json.dumps(result)
         assert result["status"] == "in_review" and result["current_step"] == "review"
         assert result["advance_application"]["app_id"] == advance["app_id"]
         accepted = [t["invoice_data"] for t in result["tickets"]]
@@ -112,6 +130,16 @@ def check_batch(directory: Path, stage: str, password: str):
             assert (directory / "objects" / key).read_bytes() == content
             response = client.get(f"/api/requests/{request_id}/originals/{key}").raise_for_status()
             assert response.content == content and quote(name) in response.headers["content-disposition"]
+
+        if stage == "resume":
+            # 业务：重启后用原指派人真实登录并续办，确认检查点可以推进而非只读缓存。
+            auth = client.post("/api/auth/login", json={"username": "2001", "password": password}).raise_for_status()
+            path = f"/api/requests/{request_id}"
+            assert client.get(path).json()["allowed_actions"] == ["approve", "return"]
+            decision = client.post(path + "/decide", headers={"X-CSRF-Token": auth.json()["csrf_token"]},
+                                   json={"action": "approve", "comment": "重启后核对原件，同意特批"})
+            assert decision.raise_for_status().json()["current_step"] == "leader_decision"
+            assert graph.get_state({"configurable": {"thread_id": request_id}}).next == ("wait_leader",)
 
 
 def test_batch_isolation_and_restart():

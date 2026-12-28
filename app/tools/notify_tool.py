@@ -23,6 +23,7 @@ class NotifyTool:
         first = state["approval_chain"][0]
         title = f"待审核报销单 {request_id}（{state['business_type']}）"
         content = (
+            f"待复核人 {first['name']}（{first['id']}）\n"
             f"报销人 {state['invoice_input'].get('employee_id')}，"
             f"金额 ¥{_amount(state):,.2f}。\n"
             f"Agent 审核总结：\n{state['summary']}"
@@ -32,7 +33,9 @@ class NotifyTool:
     def notify_submitter(self, request_id: str, state: dict) -> None:
         """通知报销人退回原因（可重提）"""
         reason = state.get("return_reason", {})
-        title = f"报销单 {request_id} 已退回"
+        # 业务：部分拒收时整单仍继续审批，不能提示整单退回。
+        outcome = "部分票据拒收" if reason.get("category") == "partial_rejected" else "已退回"
+        title = f"报销单 {request_id} {outcome}"
         content = f"原因：{reason.get('message', '')}\n建议：{reason.get('suggestion', '')}"
         self._provider.send(request_id, f"报销人 {state['invoice_input'].get('employee_id')}", title, content)
 
@@ -41,7 +44,10 @@ class NotifyTool:
         reason = state.get("return_reason", {}) or {}
         for node in state.get("approval_chain", []):
             title = f"报销单 {request_id} 已作废"
-            content = f"作废原因：{reason.get('message', '最终审核未通过')}\n建议：{reason.get('suggestion', '')}"
+            content = (
+                f"收件人 {node['name']}（{node['id']}）\n"
+                f"作废原因：{reason.get('message', '最终审核未通过')}\n建议：{reason.get('suggestion', '')}"
+            )
             self._provider.send(request_id, node["role"], title, content)
 
     def notify_finance(self, request_id: str, state: dict) -> None:
@@ -66,10 +72,10 @@ class NotifyTool:
         self._provider.send(request_id, "总经理", title, content)
 
     def notify_paid(self, request_id: str, state: dict) -> None:
-        """通知报销人：财务已打款到账"""
-        title = f"报销单 {request_id} 已打款"
+        """通知报销人出纳已记录模拟付款。"""
+        title = f"报销单 {request_id} 已确认模拟付款"
         content = (
             f"金额 ¥{_amount(state):,.2f}，"
-            f"已由财务出纳打款，请注意查收。"
+            "本次仅记录模拟付款。"
         )
         self._provider.send(request_id, f"报销人 {state['invoice_input'].get('employee_id')}", title, content)

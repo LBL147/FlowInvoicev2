@@ -1,5 +1,5 @@
 // 审批中心（审核端）—— 按角色显示待办，查看详情 + 批准/退回/作废
-// 业务：按钮按 角色×步骤 渲染，与后端 _authorize 权限一致；越权按钮不出现
+// 业务：按钮按服务端返回的本单动作渲染；越权按钮不出现
 import { useCallback, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Input } from "antd";
 import { decide, getRequest, listRequests } from "../api/client";
@@ -9,7 +9,7 @@ import { useRecords } from "../components/useRecords";
 import { useRole } from "../context/RoleContext";
 
 export function ReviewPage() {
-  const { user, can } = useRole();
+  const { user } = useRole();
   const { message } = AntApp.useApp();
   const [current, setCurrent] = useState<RequestDetail | null>(null);
   const [comment, setComment] = useState("");
@@ -32,8 +32,9 @@ export function ReviewPage() {
     if (!current) return;
     setActing(true);
     try {
-      await decide(current.request_id, { action, comment });
-      message.success(action === "approve" ? "已批准" : action === "return" ? "已退回" : "已作废");
+      const result = await decide(current.request_id, { action, comment });
+      if (result.current_step === "leader_decision") message.success("复核通过，已转总经理终审");
+      else message.success(action === "approve" ? "已批准，待模拟付款" : action === "return" ? "已退回" : "已作废");
       setCurrent(null);
       reload();
     } catch (e) {
@@ -44,10 +45,7 @@ export function ReviewPage() {
   };
 
   // 业务：同一账号可能有多种权限，操作还须匹配当前步骤与实际指派。
-  const chain = current?.approval_chain ?? [];
-  const canReview = current?.current_step === "review" && can("review.decide") && chain[0]?.id === user.employee_id;
-  const canLead = current?.current_step === "leader_decision" && can("leader.decide")
-    && chain[chain.length - 1]?.id === user.employee_id;
+  const actions = current?.allowed_actions ?? [];
 
   return (
     <div className="page-stack">
@@ -58,14 +56,15 @@ export function ReviewPage() {
         )}
       </Card>
       <RequestModal detail={current} onClose={() => setCurrent(null)}>
-        {(canReview || canLead) && (
+        {actions.includes("approve") && (
           <div className="decision">
-            <label htmlFor="comment">审批意见（合规检查未通过时，批准须填写理由）</label>
+            <label htmlFor="comment">审批意见（合规检查未通过时，批准须填写特批理由）</label>
+            <div>有效金额低于 2,000 元由直属上级审批，达到 2,000 元须总经理终审。</div>
             <Input.TextArea id="comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)}
               placeholder="填写审批意见或退回、作废原因" />
             <div className="form-actions">
-              {canReview && <Button danger loading={acting} onClick={() => act("return")}>退回</Button>}
-              {canLead && <Button danger loading={acting} onClick={() => act("void")}>作废</Button>}
+              {actions.includes("return") && <Button danger loading={acting} onClick={() => act("return")}>退回</Button>}
+              {actions.includes("void") && <Button danger loading={acting} onClick={() => act("void")}>作废</Button>}
               <Button type="primary" loading={acting} onClick={() => act("approve")}>批准</Button>
             </div>
           </div>

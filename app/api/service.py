@@ -3,12 +3,14 @@
 import threading
 from datetime import datetime
 
+from fastapi import HTTPException
 from langgraph.types import Command
 
 from app.container import Container
 from app.core.config import ASYNC_ENABLED
 from app.core.logging import get_logger, log_error, log_info, log_warning, set_log_context
 from app.core.status import SubmissionStatus
+from app.shared.access import Principal, allowed_actions, can_read_original, can_read_request
 
 logger = get_logger("api.service")
 
@@ -32,7 +34,7 @@ def _has_failed_soft_checks(state: dict) -> bool:
     return any(c.get("passed") is False for c in (state.get("compliance_checks") or []))
 
 
-def _live_state(container: Container, request_id: str) -> dict | None:
+def _live_state(container: Container, request_id: str, row: dict | None = None) -> dict | None:
     """实时业务态（执行真相优先）：图 checkpoint 权威、requests 行是展示缓存
 
     业务（#B HITL 双写可靠性）：decide/pay/_authorize 判"当前步骤/审批链/合规"必须对着**图此刻真实位置**，
@@ -45,7 +47,11 @@ def _live_state(container: Container, request_id: str) -> dict | None:
       行上的 paid 才是最新——读 checkpoint 会把已打款单当 approved 重复放行打款；
     - 行在途 + checkpoint 存在 → checkpoint 权威（可能领先行，正是崩溃窗口要防的错判）。
     """
-    row = container.storage.get_request(request_id)
+    # 作用：列表已持有完整行，终态无需再读图或回查业务库。
+    if row is None:
+        row = container.storage.get_request(request_id)
+    if row and row.get("process_status") in TERMINAL_STATUSES:
+        return row
     live = None
     try:
         snap = container.graph.get_state({"configurable": {"thread_id": request_id}})
@@ -54,13 +60,7 @@ def _live_state(container: Container, request_id: str) -> dict | None:
             live = _clean_state(values)
     except Exception:
         live = None  # 线程不存在/checkpointer 不可用 → 兜底行
-    if live is None:
-        return row
-    if row is None:
-        return live            # 孤儿：checkpoint 在、行缺失（落库前崩溃）
-    if row.get("process_status") in TERMINAL_STATUSES:
-        return row             # 行已终态（含 paid 等不经图写）：以行最新为准
-    return live                # 行在途：图实时态为准（可能领先行）
+    return live or row
 
 
 def _release_invoice_on_terminal(container: Container, request_id: str, state: dict) -> None:
@@ -126,10 +126,14 @@ def run_submit_pipeline(container: Container, invoice_inputs: dict | list[dict],
     # 作用：把"图执行+落库+释放"从 HTTP 请求线程抽出来（#52 D4）——同步模式 start_reimbursement
     #       直接调用；异步模式由 Celery worker 用 submissions.snapshot 重放。
     #       把 request_id 注入关联上下文，本条链路的图节点/适配器日志自动携带，可整条串查
-    inputs = _as_inputs(invoice_inputs)
+    inputs = list(_as_inputs(invoice_inputs))
+    # 作用：取出请求级快照，避免复制进每张票。旧任务缺失时不推测历史部门。
+    inputs[0] = dict(inputs[0])
+    department = inputs[0].pop("employee_dept_snapshot", None)
     set_log_context(request_id=request_id)
     log_info(logger, "报销提交：启动图执行", business_type=(inputs[0] or {}).get("direction", ""), tickets=len(inputs))
     initial = {
+        "employee_dept_snapshot": department,
         "request_id": request_id,
         # 兼容镜像：invoice_input = 首票 meta（请求级共享字段源：employee/direction/mode/app_id/purpose）
         "invoice_input": inputs[0],
@@ -219,7 +223,10 @@ def start_reimbursement(container: Container, invoice_inputs: dict | list[dict],
     """提交报销：同步模式直跑；异步模式落任务行入队，返回 pending 受理凭证"""
     # 作用：异步模式把重负载（OCR/LLM/RAG/DB）搬进 Celery worker，HTTP 请求立即返回
     # 快照 = 原始输入列表（单票 dict 也归一为 list），worker 失败可重放整批
-    snapshot = _as_inputs(invoice_inputs)
+    # 业务：入队前冻结部门，异步重试沿用原提交时点，不能取重试时的新部门。
+    snapshot = list(_as_inputs(invoice_inputs))
+    employee = container.users.get_employee(snapshot[0]["employee_id"])
+    snapshot[0] = {**snapshot[0], "employee_dept_snapshot": employee.get("dept")}
     if not ASYNC_ENABLED:
         return run_submit_pipeline(container, snapshot, request_id)
     # 先落任务行（快照=原始输入，worker 失败可重放），再投递——worker 领单依赖该行已存在
@@ -228,63 +235,64 @@ def start_reimbursement(container: Container, invoice_inputs: dict | list[dict],
     return {"request_id": request_id, "status": SubmissionStatus.PENDING}
 
 
-def retry_submission(container: Container, request_id: str) -> dict:
+def retry_submission(container: Container, sub: dict) -> dict:
     """人工重试失败任务：failed → pending（清错误、归零次数）→ 重新投递（异步 worker / 降级同步）"""
     # 业务：#53 闭环——任务失败后请求人应能"改一改再提交"而不是永远看不到结果；
     #       仅 failed 可重试（pending/processing 是进行中，succeeded 是已完成），重试后前端继续轮询新任务
-    sub = container.storage.get_submission(request_id)
-    if sub is None:
-        raise KeyError(f"异步提交任务不存在: {request_id}")
+    # 作用：只使用入口已核验的快照，状态发生变化时不重新投递。
+    request_id = sub["request_id"]
     if sub.get("status") != SubmissionStatus.FAILED:
         raise ValueError(f"仅处理失败的任务可重试，当前状态({sub.get('status')})")
-    container.storage.requeue_submission(request_id)          # failed → pending（错误清空、计数归零）
+    if not container.storage.requeue_submission(request_id, expected_status=SubmissionStatus.FAILED):
+        raise ValueError("任务状态已变化，请刷新")
     _deliver_to_worker(container, request_id, sub["snapshot"])  # 重新投递（快照=原始输入，重放）
     fresh = container.storage.get_submission(request_id)
     log_info(logger, "失败任务人工重试", request_id=request_id, status=(fresh or {}).get("status"))
     return _submission_status(fresh or {})
 
 
-def decide(container: Container, request_id: str, action: str, comment: str, actor: str) -> dict:
-    """审批决策：实时态鉴权（读图 checkpoint）→ 幂等闸 → 动作白名单 → Command(resume=...) 恢复 HITL → 落库"""
-    # 业务：越权是报销系统第一安全风险——当前步骤必须由审批链对应角色本人操作，
-    #       否则任何人可伪造审批（如 4001 跳过 2001 直接批准）。不通过抛 PermissionError。
-    # 作用（#B）：当前步骤/审批链/合规一律读 _live_state（checkpoint 实时态、行兜底）——
-    #       双写落后（行停在旧步）时不再放行错步/离场角色；权限校验与 resume 同一把锁内，
-    #       并发双击第二次读到的是已推进状态 → 幂等闸直接返回，杜绝 TOCTOU 双跑/双通知。
+def _authorize(container: Container, request_id: str, user: Principal, action: str, comment: str) -> dict:
+    """在写锁内复查实时可见性、具体动作权限和本单指派。终态只允许原决策的精确重放。"""
+    state = _live_state(container, request_id)
+    if not state or not can_read_request(user, state):
+        raise HTTPException(404, "报销单不存在")
+    if action in allowed_actions(user, state, container.users):
+        return state
+    # 业务：终态双击只读原结果。还原当时的审批步骤复核权限，不能用另一角色重放。
+    chain = state.get("approval_chain") or []
+    prior = state.get("decision") or {}
+    if (state.get("process_status") in TERMINAL_STATUSES and chain and action != "pay"
+            and prior.get("actor") == user.employee_id and prior.get("action") == action
+            and prior.get("comment", "") == comment):
+        step = "review" if action == "return" or len(chain) == 1 else "leader_decision"
+        previous = {**state, "process_status": "in_review", "current_step": step}
+        if action in allowed_actions(user, previous, container.users):
+            return state
+    raise PermissionError("当前步骤不允许你执行此操作，请刷新后查看可用操作")
+
+
+def decide(container: Container, request_id: str, action: str, comment: str, user: Principal) -> dict:
+    """复核或终审。实时授权、恢复挂起节点和终态处理共用进程内锁。"""
     set_log_context(request_id=request_id)
+    actor = user.employee_id
     resume = {"action": action, "comment": comment, "actor": actor}
     config = {"configurable": {"thread_id": request_id}}
     with _lock:
-        state = _live_state(container, request_id)
-        if state is None:
-            raise ValueError(f"报销单不存在: {request_id}")
-        step = state.get("current_step", "")
-        status = state.get("process_status", "")
-        prior = state.get("decision") or {}
-        # 幂等闸（②）：已终态且本次决策与已记录完全一致 → 不二次 resume、不重发通知（双击/崩溃重试安全）。
-        #   行若落后于图（落库前崩溃窗口：图已终态、行还没写）→ 顺手把行对齐，双写自愈。
-        if status in TERMINAL_STATUSES and prior.get("action") == action and prior.get("actor") == actor:
+        state = _authorize(container, request_id, user, action, comment)
+        status = state.get("process_status")
+        if status in TERMINAL_STATUSES:
+            # 作用：上次已完成图执行但行尚未落库时，重放只补齐行与幂等台账。
             row = container.storage.get_request(request_id)
-            if row is not None and row.get("process_status") in TERMINAL_STATUSES:
-                log_info(logger, "审批决策幂等命中（终态已含同动作），直接返回现状", request_id=request_id, status=status)
-                return row
-            container.storage.upsert_request(request_id, _clean_state(state), status, step)
-            log_info(logger, "审批决策幂等命中：落后行已对齐，返回实时态", request_id=request_id, status=status)
+            if not row or row.get("process_status") not in TERMINAL_STATUSES:
+                container.storage.upsert_request(request_id, _clean_state(state), status, state["current_step"])
+            _release_invoice_on_terminal(container, request_id, state)
+            _reserve_advance_on_terminal(container, state)
             return state
-        # 动作白名单（#B 从路由层收敛到服务）：按实时步判定合法动作；终态（done）后乱点 → 400。
-        #   路由层只做存在性 + 错误映射，实时步校验全部在 service 内一处完成，避免两层各读各的状态
-        allowed = {
-            "review": {"approve", "return"},
-            "leader_decision": {"approve", "void"},
-        }.get(step, set())
-        if action not in allowed:
-            raise ValueError(f"当前步骤({step})不允许操作 {action}，允许: {sorted(allowed) or '无'}")
-        _authorize(container, request_id, actor, state=state)
         # 业务：硬闸门已把硬性问题挡在退回；仍走到人工复核的未通过项属可裁量的软闸门——
         #       批准须填复核意见（特批理由），否则拒绝（复核≠橡皮图章，意见留痕供审计追溯）
         if action == "approve" and _has_failed_soft_checks(state):
             if not (comment or "").strip():
-                raise ValueError("存在未通过的合规检查项（如超预算/席别超标准），批准须填写复核意见（特批理由）")
+                raise ValueError("存在未通过的合规检查项，批准前请填写审批意见（特批理由）")
         result = _run(container.graph, Command(resume=resume), config)
         result = _stamp_pause(result)  # #62：进入下一级人工审批 → 重新计时（每级独立 SLA 节拍）
         container.storage.upsert_request(
@@ -293,27 +301,18 @@ def decide(container: Container, request_id: str, action: str, comment: str, act
             result.get("process_status", "in_review"),
             result.get("current_step", ""),
         )
-    _release_invoice_on_terminal(container, request_id, result)
-    _reserve_advance_on_terminal(container, result)
+        _release_invoice_on_terminal(container, request_id, result)
+        _reserve_advance_on_terminal(container, result)
     log_info(logger, "审批决策完成", action=action, actor=actor, status=result.get("process_status", ""))
     return result
 
 
-def pay(container: Container, request_id: str, comment: str, actor: str) -> dict:
-    """出纳打款：审批通过(approved)后由财务出纳确认打款 → 单据 paid"""
-    # 业务：审批≠支付——批准是审批链终点，打款是财务域动作（出纳身份按制度角色"财务"解析）
-    # 作用（#B）：approved 判定读实时态——行落后于图（落库前崩溃）时打款不被误拒；反过来，
-    #       paid 是行写（不经图），_live_state 的"行终态权威"保证已打款单读到 paid、不会二次放行。
+def pay(container: Container, request_id: str, comment: str, user: Principal) -> dict:
+    """仅实际出纳能将 approved 单据确认一次模拟付款。"""
     set_log_context(request_id=request_id)
+    actor = user.employee_id
     with _lock:
-        state = _live_state(container, request_id)
-        if state is None:
-            raise ValueError(f"报销单不存在: {request_id}")
-        if state.get("process_status") != "approved":
-            raise ValueError(f"仅已批准单据可打款，当前状态({state.get('process_status')})")
-        finance = container.users.get_approver("财务")
-        if actor != finance["id"]:
-            raise PermissionError(f"打款仅限出纳 {finance['id']} 执行，实际 {actor or '未指定'}")
+        state = _authorize(container, request_id, user, "pay", comment)
         now = datetime.now().isoformat(timespec="seconds")
         records = list(state.get("approval_records", []))
         record = {
@@ -324,8 +323,6 @@ def pay(container: Container, request_id: str, comment: str, actor: str) -> dict
             "time": now,
         }
         records.append(record)
-        # 拆表落库（docs/06 §5：approval_records 表为权威）
-        container.storage.add_approval_record(request_id, record)
         new_state = {
             **state,
             "process_status": "paid",
@@ -333,33 +330,12 @@ def pay(container: Container, request_id: str, comment: str, actor: str) -> dict
             "approval_records": records,
             "payment": {"actor": actor, "comment": comment, "time": now},
         }
-        container.storage.upsert_request(request_id, new_state, "paid", "done")
-    # 业务：打款完成后通知报销人到账；事前申请在 approved 已占用，paid 幂等兜底（不重复累计）
-    _reserve_advance_on_terminal(container, new_state)
+        # 作用：付款审计记录与 paid 状态共同提交，写入失败后仍可按原状态安全重试。
+        container.storage.upsert_request(request_id, new_state, "paid", "done", record=record)
+        # 业务：出纳确认与批准共用按单号唯一的占用，不重复计费。
+        _reserve_advance_on_terminal(container, new_state)
     container.notify_tool.notify_paid(request_id, new_state)
     return new_state
-
-
-def _authorize(container: Container, request_id: str, actor: str, *, state: dict | None = None) -> None:
-    """权限校验：按实时态审批链 + 当前步骤确定唯一审批人，actor 必须与其匹配"""
-    # 业务：review 步=审批链第一级（直属上级）；leader_decision 步=审批链末级（总经理/最终决策人）
-    # 作用（#B）：决策方通常已带实时态（decide 内同一份），避免二次读；外部直调则自取 _live_state——
-    #       双写落后时按图真实位置判"该谁决策"，不按落后的行放行离场角色
-    state = state if state is not None else _live_state(container, request_id)
-    if state is None:
-        raise ValueError(f"报销单不存在: {request_id}")
-    chain = state.get("approval_chain") or []
-    step = state.get("current_step", "")
-    if step not in ("review", "leader_decision"):
-        raise PermissionError(f"当前步骤({step})不可审批")
-    if not chain:
-        raise PermissionError("审批链信息缺失，无法校验权限")
-    expected = chain[0] if step == "review" else chain[-1]
-    if actor != expected["id"]:
-        raise PermissionError(
-            f"权限校验失败：当前步骤({step})应由 {expected['role']}({expected['id']}) 决策，"
-            f"实际提交人 {actor or '未指定'}"
-        )
 
 
 def _checkpointer_thread_ids(container: Container) -> list[str]:
@@ -426,32 +402,23 @@ def materialize_orphan_checkpoints(container: Container) -> int:
     return count
 
 
-def _strip_local_path(ticket: dict) -> dict:
-    """视图脱敏（#93 对象存储取用接线）：票据里的 file_path 是本地临时缓存路径（不跨主机、会被清理），
-    对调用方无意义且泄漏服务器本地布局——对外只暴露 object_key（源文件权威副本的取用凭据）
-    """
-    if not isinstance(ticket, dict) or "invoice_input" not in ticket:
-        return ticket
-    inv = ticket["invoice_input"]
-    if not isinstance(inv, dict):
-        return ticket
-    # 浅拷贝：只摘掉 file_path，保留 object_key/file_name/declared_amount 等（不改底层 state）
-    return {**ticket, "invoice_input": {k: v for k, v in inv.items() if k != "file_path"}}
+def _view_tickets(tickets: list | None, hidden: set[str]) -> list | None:
+    """接受和拒收票共用字段裁剪，不修改原始快照。"""
+    if tickets is None:
+        return None
+    result = []
+    for ticket in tickets:
+        item = {k: v for k, v in ticket.items() if k not in hidden}
+        if isinstance(item.get("invoice_input"), dict):
+            item["invoice_input"] = {k: v for k, v in item["invoice_input"].items() if k not in hidden}
+        result.append(item)
+    return result
 
 
-def _view_tickets(clean: dict) -> list | None:
-    """tickets/rejected 视图：逐票摘掉本地 file_path（#93 视图层，不污染存储的权威 state）"""
-    tickets = clean.get("tickets")
-    if isinstance(tickets, list):
-        tickets = [_strip_local_path(t) for t in tickets]
-    rejected = clean.get("rejected")
-    if isinstance(rejected, list):
-        rejected = [_strip_local_path(t) for t in rejected]
-    return tickets, rejected
-
-
-def request_view(container: Container, state: dict) -> dict:
-    """组装给前端/调用方的视图（含通知与邮件留痕）"""
+def request_view(container: Container, state: dict, user: Principal) -> dict:
+    """提交、查询、审批和付款统一投影，只在本单授权后读取关联记录。"""
+    if not can_read_request(user, state):
+        raise HTTPException(404, "报销单不存在")
     # 业务：审核端/报销端关心的字段；paused 标记当前是否处于人工挂起
     clean = _clean_state(state)
     # 作用：paused 由 process_status + current_step 推导，不再依赖 __interrupt__ 运行期键——
@@ -461,31 +428,52 @@ def request_view(container: Container, state: dict) -> dict:
     paused = ("__interrupt__" in state) or (
         not terminal and clean.get("current_step") in ("review", "leader_decision")
     )
-    tickets, rejected = _view_tickets(clean)
+    meta = clean.get("invoice_input") or {}
+    hidden = {"file_path", "file_key"}
+    originals = can_read_original(user, clean)
+    if not originals:
+        hidden.add("object_key")
+    # 业务：可见重提单不代表有权打开原单，原单号在顶层和每票上同步裁剪。
+    parent_id = meta.get("parent_request_id")
+    parent = container.access.get_visible_request(user, parent_id) if parent_id else None
+    if not parent or (parent.get("invoice_input") or {}).get("employee_id") != meta.get("employee_id"):
+        parent_id = None
+        hidden.add("parent_request_id")
+    advance = clean.get("advance_application")
+    if not advance:
+        hidden.add("app_id")
+    messages, emails = container.access.visible_traces(user, clean)
+    # 作用：审批链仅传展示字段，组织档案和他人邮箱不随单分发。
+    chain = clean.get("approval_chain")
+    if chain:
+        chain = [{k: node.get(k, "") for k in ("role", "id", "name", "dept")} | {"email": ""} for node in chain]
     return {
         "request_id": clean.get("request_id"),
         "status": clean.get("process_status", "in_review"),
         "current_step": clean.get("current_step", ""),
         "business_type": clean.get("business_type", ""),
         # 作用：#89 退回重提留痕——本次报销若由某报销单退回/作废后重提，记录其原单号（无则不填）
-        "parent_request_id": (clean.get("invoice_input") or {}).get("parent_request_id", "") or None,
+        "parent_request_id": parent_id,
+        "employee_dept_snapshot": clean.get("employee_dept_snapshot"),
+        "allowed_actions": allowed_actions(user, clean, container.users),
+        "original_key": meta.get("object_key") if originals and not clean.get("tickets") and not clean.get("rejected") else None,
         "summary": clean.get("summary", ""),
-        # #32 函数调用留痕：agent 检索轨迹（工具/参数/结果截断）——审核人员可追溯总结依据；无 agent 为空
-        "research_notes": clean.get("research_notes", []),
         "invoice_data": clean.get("invoice_data"),
-        "tickets": tickets,
-        "rejected": rejected,
+        "tickets": _view_tickets(clean.get("tickets"), hidden),
+        "rejected": _view_tickets(clean.get("rejected"), hidden),
         "total_amount": clean.get("total_amount"),
         "verification": clean.get("verification"),
-        "advance_application": clean.get("advance_application"),
+        "advance_application": advance,
         "compliance_checks": clean.get("compliance_checks"),
+        "policy_version": clean.get("policy_version"),
+        "risk_report": clean.get("risk_report"),
         "policy_basis": clean.get("policy_basis"),
-        "approval_chain": clean.get("approval_chain"),
+        "approval_chain": chain,
         "return_reason": clean.get("return_reason"),
         "approval_records": clean.get("approval_records"),
         "decision": clean.get("decision"),
         "payment": clean.get("payment"),
         "paused": paused,
-        "messages": container.storage.list_messages(clean["request_id"]),
-        "emails": container.storage.list_emails(clean["request_id"]),
+        "messages": messages,
+        "emails": emails,
     }

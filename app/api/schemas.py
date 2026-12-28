@@ -42,8 +42,52 @@ class PayRequest(BaseModel):
     comment: str = Field(default="", description="打款备注（如转账流水号）")
 
 
-class RequestSummary(BaseModel):
+class RiskItem(BaseModel):
+    """金额证据按元保留两位小数，席别为原文，比例为小数串。"""
+    rule_id: str
+    scope: str
+    action: str
+    basis: str
+    clause_ref: str
+    ticket_ref: str | None = None
+    upload_index: int | None = None
+    observed: str | None = None
+    limit: str | None = None
+    difference: str | None = None
+    suggestion: str | None = None
+    line_index: int | None = None
+    nights: float | None = None
+    estimated: bool | None = None
+    grade: str | None = None
+    app_id: str | None = None
+    reserved_amount: str | None = None
+    current_amount: str | None = None
+    face_amount: str | None = None
+    ratio: str | None = None
+
+
+class RiskReport(BaseModel):
+    review_count: int
+    notice_count: int
+    items: list[RiskItem]
+    evidence_refs: list[str]
+    policy: dict
+
+
+class RequestAccessFields(BaseModel):
+    """部门、制度快照及当前人的实时操作，历史缺失时不推测。"""
+    policy_version: str | None = None
+    employee_dept_snapshot: str | None = Field(None, description="提交时部门，旧单可为空")
+    allowed_actions: list[str] | None = Field(
+        None, description="当前账号可执行动作 approve、return、void、pay 或 resubmit，空列表表示只读",
+    )
+
+
+class RequestSummary(RequestAccessFields):
     """报销单摘要（列表项）"""
+    review_count: int | None = None
+    notice_count: int | None = None
+    rejected_count: int | None = None
     request_id: str = Field(..., description="报销单号")
     status: str = Field(..., description="流程状态：in_review=审批中 / returned=退回 / approved=已批准 / paid=已打款 / voided=作废")
     current_step: str = Field(..., description="当前步骤：review=待审核复核 / leader_decision=待领导决策 / done=结束")
@@ -54,13 +98,15 @@ class RequestSummary(BaseModel):
     updated_at: str = Field(..., description="更新时间")
 
 
-class RequestDetail(BaseModel):
+class RequestDetail(RequestAccessFields):
     """报销单详情（提交 / 审批决策 / 详情查询的通用返回结构）"""
+    risk_report: RiskReport | None = None
     request_id: str = Field(..., description="报销单号（也是 LangGraph 图执行的 thread_id）")
     status: str = Field(..., description="流程状态：in_review=审批中 / returned=退回 / approved=已批准 / paid=已打款 / voided=作废")
     current_step: str = Field("", description="当前挂起点：review=待审核人复核 / leader_decision=待领导决策 / done=结束")
     business_type: str = Field("", description="业务方向（travel=差旅）")
     parent_request_id: Optional[str] = Field(None, description="退回重提留痕：本次报销由哪个原单退回/作废后重提（无则不填）")
+    original_key: str | None = Field(None, description="旧版单票原件键，仅在原件可见时提供")
     summary: str = Field("", description="Agent 生成的审核总结（含『政策依据』条款引用，供复核追溯）")
     invoice_data: Optional[dict] = Field(None, description="票面信息：发票号码 / 类型 / 开票日期 / 金额 / 项目 / 风险标记（多票批=首张被接受票镜像，总览看 tickets）")
     tickets: Optional[list] = Field(None, description="#A 多票批：被接受并入审的票列表，每张含 invoice_input/invoice_data/verification/compliance_checks")
@@ -70,7 +116,7 @@ class RequestDetail(BaseModel):
     advance_application: Optional[dict] = Field(None, description="匹配到的事前申请单（含有效期；匹配失败则为 None）")
     compliance_checks: Optional[list] = Field(None, description="合规检查逐项结果（item / passed / detail）")
     policy_basis: Optional[list] = Field(None, description="制度条款依据（RAG 检索命中：clause_id / source / text / score）")
-    approval_chain: Optional[list] = Field(None, description="审批角色链（金额越大链越长；role / 姓名 / 部门）")
+    approval_chain: Optional[list] = Field(None, description="本单审批链快照（角色、工号、姓名、部门）")
     return_reason: Optional[dict] = Field(None, description="退回原因（category / message / suggestion 重提建议）")
     approval_records: Optional[list] = Field(None, description="已产生的审批记录（角色 / 决策 / 意见）")
     decision: Optional[dict] = Field(None, description="最近一次决策内容：{action: approve/return/void, comment: 意见, actor: 决策人工号}")

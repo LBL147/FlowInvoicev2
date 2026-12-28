@@ -25,7 +25,8 @@ def seed_from_existing(ids: list[str], digits: int = 3) -> None:
     global _counter
     max_n = 0
     for rid in ids:
-        m = re.search(r"-(\d{%d})$" % digits, rid)
+        # 作用：zfill 是最小宽度，超过三位的任务号也必须参与重启续号。
+        m = re.search(r"-(\d{%d,})$" % digits, rid)
         if m:
             max_n = max(max_n, int(m.group(1)))
     with _lock:

@@ -74,8 +74,10 @@ def recover_stuck_submissions(container, *, force=False) -> int:
             log_info(logger, "回收：提交结果已落地，补终态不重跑", request_id=request_id)
         else:
             # 首轮真中途崩溃：清残留入池票（防重跑假查重）→ 复位 + 重新投递（worker 领单重跑）
+            # 作用：跳过已经被其他 worker 推进的行，避免释放其票号和重复投递。
+            if not container.storage.requeue_submission(request_id, expected_status=row["status"]):
+                continue
             container.storage.release_invoice(request_id)
-            container.storage.requeue_submission(request_id)   # processing|pending → pending
             try:
                 process_submission.delay(request_id)           # 重新投递，worker 靠 pending 领取重跑
             except Exception as exc:  # broker 又不可达：任务行已复位 pending，下次周期再投（不丢）

@@ -204,6 +204,9 @@ def check_service(directory, password, pipe, first):
         storage = app.state.container.storage
         if first:
             info = login(client, password).json()
+            # 业务：模拟高序号的遗留失败任务。重启必须保留归属，并跳过没有主单的任务号。
+            job = f"REIM{date.today():%Y%m%d}-1001"
+            storage.create_submission(job, {"employee_id": "1001"}, status="failed")
             with storage._identity_db() as execute:
                 execute("UPDATE auth_accounts SET enabled=FALSE WHERE employee_id='1002'")
                 execute("UPDATE account_roles SET role_code='leader' WHERE employee_id='2003'")
@@ -212,6 +215,11 @@ def check_service(directory, password, pipe, first):
             token, info = pipe.recv()
             client.cookies.set(SESSION_COOKIE, token, path="/api")
             assert client.get(ME).json() == info
+            from app.core.ids import new_request_id
+
+            jobs = client.get("/api/submissions").raise_for_status().json()
+            assert len(jobs) == 1 and jobs[0]["request_id"].endswith("-1001")
+            assert new_request_id().endswith("-1002")
             assert client.post(LOGOUT, headers={"X-CSRF-Token": info["csrf_token"]}).status_code == 204
             assert login(client, password, "1002").status_code == 401
             assert login(client, password, "2003").json()["roles"] == ["leader"]

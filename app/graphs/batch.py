@@ -26,19 +26,39 @@ def _file_name(t_input: dict) -> str:
     """被拒票展示名：优先上传原始文件名（A3 起 API 层透传），否则退化取落盘路径基名"""
     name = t_input.get("file_name")
     if name:
-        return name
+        return Path(name.replace("\\", "/")).name
     return Path(t_input.get("file_path", "")).name
+
+
+def _recognition(invoice: dict) -> dict:
+    """保留解析器给出的来源，拒收票也能追溯字段，不携带原件地址。"""
+    method = invoice.get("method") or invoice.get("source")
+    fields = ("invoice_no", "date", "amount", "title", "buyer_name", "seller_name",
+              "seller_tax_no", "seat_class", "line_items")
+    sources = {field: method for field in fields if invoice.get(field) not in (None, "", [])}
+    if invoice.get("invoice_type"):
+        sources["invoice_type"] = "classification"
+    return {"source": invoice.get("source"), "method": method, "field_sources": sources}
 
 
 def _reject(t_input: dict, invoice_data: dict | None, category: str, message: str, suggestion: str) -> dict:
     """单张被拒票的结构化原因（不进审批；category=失败分类，与结构化日志/审计一致）"""
     inv = invoice_data or {}
+    # 业务：指明需补正的字段，区分票面金额和用户填报金额。
+    field = {
+        "invalid_date": "date", "invoice_expired": "date", "buyer_mismatch": "buyer_name",
+        "unsupported_invoice_type": "invoice_type", "ocr_failed": "file",
+        "invalid_amount": "amount" if to_money(inv.get("amount")) <= 0 else "declared_amount",
+    }.get(category, "invoice_no")
     return {
         "invoice_input": t_input,
+        **_recognition(inv),
+        "rule_id": "H01" if category == "duplicate_invoice" else "H02",
+        "field": field,
+        "date": inv.get("date"),
         "invoice_no": inv.get("invoice_no", ""),
         "invoice_type": inv.get("invoice_type", ""),
         "amount": inv.get("amount"),
-        "file_name": _file_name(t_input),
         "category": category,
         "message": message,
         "suggestion": suggestion,
@@ -69,8 +89,8 @@ def _source_bytes(container, t_input: dict) -> bytes:
         try:
             return container.object_storage.get(key)
         except Exception as exc:  # 对象不存在/MinIO 不可达等
-            raise OcrFailedError(f"对象存储取件失败: {exc}") from exc
-    raise OcrFailedError("票据源文件缺失（无本地 file_path 且无 object_key）")
+            raise OcrFailedError("对象存储取件失败，请重新上传") from exc
+    raise OcrFailedError("票据源文件缺失，请重新上传")
 
 
 def process_ticket(container, request_id: str, business_type: str, t_input: dict) -> dict:
@@ -83,7 +103,7 @@ def process_ticket(container, request_id: str, business_type: str, t_input: dict
     verify_tool = container.verify_tool
     storage = container.storage
     policy = container.policies.load(business_type)
-    threshold = container.amount_threshold
+    threshold = to_money(container.amount_threshold)
 
     # ---------- ① OCR 识别：票面抽结构化字段 ----------
     # 业务：#93 源读取降级——file_path（本地缓存）可用则直读；否则按 object_key 从对象存储取权威副本
@@ -113,7 +133,17 @@ def process_ticket(container, request_id: str, business_type: str, t_input: dict
     # #A 口径：declared_amount==0 = 按票面申报（多票批 UI 不逐票收集申报额，默认按票面）
     #       → 与票面无差异，不做风险标记；显式申报额（>0）与票面差超阈值才标记。
     diff = (abs(declared - amount) / amount) if declared else to_money(0)
-    invoice_data["risk_flags"] = ["申报金额与票面金额不一致"] if diff > to_money(threshold) else []
+    # 业务：R02 仅提示，保留未四舍五入的比例参与判断，绝不进入审批批注检查。
+    invoice_data["risk_flags"] = ["申报金额与票面金额不一致"] if diff > threshold else []
+    amount_check = None
+    if declared > 0:
+        amount_check = {
+            "rule_id": "R02", "passed": diff <= threshold,
+            "observed": f"{declared:.2f}", "limit": str(threshold), "face_amount": f"{amount:.2f}",
+            "difference": f"{abs(declared - amount):.2f}", "ratio": str(diff),
+            "basis": "单票正数申报额与票面金额的绝对差额除以票面金额",
+            "suggestion": "请核对申报金额，仍按票面金额审批",
+        }
 
     # ---------- ③ 发票合规确定性硬闸门（#87；#106 前移到入池之前：坏票/错票从不占用池） ----------
     itype = (invoice_data.get("invoice_type") or "").strip()
@@ -165,6 +195,8 @@ def process_ticket(container, request_id: str, business_type: str, t_input: dict
             "invoice_input": t_input,
             "invoice_data": invoice_data,
             "verification": result,
+            **_recognition(invoice_data),
+            "amount_check": amount_check,
             "compliance_checks": [],  # 软闸门在请求级 check_compliance 节点逐票补写
         },
     }
@@ -193,6 +225,18 @@ def run_process_batch(container, state: dict) -> dict:
         futures = [pool.submit(process_ticket, container, request_id, business_type, t) for t in inputs]
         results = [f.result() for f in futures]  # 异常在此上抛 → run_submit_pipeline 兜底释放已入池占用
 
+    # 作用：futures 按原上传顺序取回。先绑定单内引用，再拆分，拒收不会导致后票重排。
+    for index, (source, result) in enumerate(zip(inputs, results), 1):
+        entry = result.get("ticket") or result["reject"]
+        duplicate = entry.get("category") == "duplicate_invoice"
+        accepted_ticket = result["status"] == "accepted"
+        entry.update({
+            "upload_index": index, "ticket_ref": f"{request_id}#{index}", "file_name": _file_name(source),
+            "mock_verification": "passed" if accepted_ticket or duplicate else (
+                "failed" if entry.get("category") == "verify_failed" else "skipped"),
+            # 业务：活动唯一索引才是查重结论。未走到入池的票不能标为未重复。
+            "active_invoice_check": "duplicate" if duplicate else ("unique" if accepted_ticket else "skipped"),
+        })
     accepted = [r["ticket"] for r in results if r["status"] == "accepted"]
     rejected = [r["reject"] for r in results if r["status"] == "rejected"]
     updates: dict = {"rejected": rejected}

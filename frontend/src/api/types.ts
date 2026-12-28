@@ -39,6 +39,9 @@ export interface ApprovalChainNode {
 
 /** 合规检查项 */
 export interface ComplianceCheck {
+  rule_id?: string;
+  ticket_ref?: string;
+  upload_index?: number;
   item: string;
   passed: boolean;
   detail: string;
@@ -80,8 +83,61 @@ export interface InvoiceData {
   risk_flags?: string[];
 }
 
+/** 证据只定位本单内的上传票，不是原件访问凭据。 */
+export interface TicketEvidence {
+  ticket_ref?: string;
+  upload_index?: number;
+  file_name?: string;
+  source?: string | null;
+  method?: string | null;
+  field_sources?: Record<string, string>;
+  mock_verification?: "passed" | "failed" | "skipped";
+  active_invoice_check?: "unique" | "duplicate" | "skipped";
+}
+
+export interface RiskItem {
+  rule_id: string;
+  scope: "ticket" | "request";
+  action: "comment_required" | "notice" | "passed" | "not_applicable";
+  basis: string;
+  clause_ref: string;
+  ticket_ref?: string | null;
+  upload_index?: number | null;
+  observed?: string | null;
+  limit?: string | null;
+  difference?: string | null;
+  suggestion?: string | null;
+  line_index?: number | null;
+  nights?: number | null;
+  estimated?: boolean | null;
+  grade?: string | null;
+  app_id?: string | null;
+  reserved_amount?: string | null;
+  current_amount?: string | null;
+  face_amount?: string | null;
+  ratio?: string | null;
+}
+
+export interface RiskReport {
+  review_count: number;
+  notice_count: number;
+  items: RiskItem[];
+  evidence_refs: string[];
+  policy: {
+    scope: string;
+    difference: string;
+    exception: string;
+    clause_refs: Record<string, string>;
+    hotel_daily_limit: number;
+    grade_max_rail_seat: Record<string, string>;
+    rail_seat_classes: string[];
+    invoice_reimburse_deadline_days: number;
+    amount_diff_threshold: string;
+  };
+}
+
 /** #A 批内被接受票（同一报销单内逐票视图：票面 + 验真 + 逐票软闸门结果） */
-export interface BatchTicket {
+export interface BatchTicket extends TicketEvidence {
   /** 该票上传 meta（file_name 原始文件名；object_key=对象存储源文件 key，#93 原件取用凭据） */
   invoice_input: {
     employee_id?: string;
@@ -98,7 +154,10 @@ export interface BatchTicket {
 }
 
 /** #A 批内被拒票（不进审批、不入池；category/message/suggestion 即重传依据） */
-export interface RejectedTicket {
+export interface RejectedTicket extends TicketEvidence {
+  rule_id?: string;
+  field?: string;
+  date?: string | null;
   invoice_no: string;
   invoice_type: string;
   amount: number | null;
@@ -135,9 +194,19 @@ export interface MessageRecord {
   created_at: string;
 }
 
+/** 提交部门保留历史值。当前会话动作包括 approve / return / void / pay / resubmit，缺失时不授权。 */
+interface RequestAccessFields {
+  policy_version?: string | null;
+  employee_dept_snapshot?: string | null;
+  allowed_actions?: string[] | null;
+}
+
 /** 报销单详情（提交/审批/查询通用返回） */
-export interface RequestDetail {
+export interface RequestDetail extends RequestAccessFields {
+  risk_report?: RiskReport | null;
   request_id: string;
+  parent_request_id?: string | null;
+  original_key?: string | null;
   status: ProcessStatus;
   current_step: CurrentStep;
   business_type: string;
@@ -161,11 +230,14 @@ export interface RequestDetail {
   payment: { actor: string; comment: string; time: string } | null;
   paused: boolean;
   messages: MessageRecord[];
-  emails: { id: number; request_id: string; to: string; subject: string; body: string; created_at: string }[];
+  emails: { id: number; request_id: string; to_address: string; subject: string; body: string; created_at: string }[];
 }
 
 /** 报销单列表项 */
-export interface RequestSummary {
+export interface RequestSummary extends RequestAccessFields {
+  review_count?: number | null;
+  notice_count?: number | null;
+  rejected_count?: number | null;
   request_id: string;
   status: ProcessStatus;
   current_step: CurrentStep;

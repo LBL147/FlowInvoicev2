@@ -1,0 +1,192 @@
+{
+  "policy_version": null,
+  "employee_dept_snapshot": null,
+  "allowed_actions": [],
+  "risk_report": null,
+  "request_id": "S06-LEGACY-PAID",
+  "status": "paid",
+  "current_step": "done",
+  "business_type": "travel",
+  "parent_request_id": null,
+  "original_key": null,
+  "summary": "发票类型：火车票\n票面金额：¥528.50\n验真：票面信息一致（真伪通过；查重走发票池）\n事前申请：ADV20261227-001\n合规「发票日期在出差申请区间内」：通过（2026-12-27）\n合规「高铁席别不超本人职级标准」：通过（二等座 / 职级「普通员工」可报至 二等座）\n合规「报销金额未超事前申请预估金额」：通过（本票 ¥528.50 / 已占用 ¥0.00 / 预估 ¥2000.00）\n政策依据 [差旅费:3.1 城市间交通费标准]：- 按职务级别乘坐对应等级交通工具：高管可乘坐高铁商务座、飞机头等舱；总监可乘坐高铁一等座、飞机经济舱；普通员工乘坐高铁二等座、飞机经济舱。\n政策依据 [差旅费:3.5 报销管理]：- 差旅费凭据据实报销：交通费按乘坐等级凭据报销，订票费、经批准发生的退票改签费、交通意外保险费凭据报销。",
+  "invoice_data": {
+    "invoice_no": "INV-DEMO-003",
+    "invoice_type": "火车票",
+    "date": "2026-12-27",
+    "amount": 528.5,
+    "title": "北京南-上海虹桥",
+    "tax_amount": null,
+    "tax_rate": null,
+    "buyer_name": null,
+    "buyer_tax_no": null,
+    "seller_name": null,
+    "seller_tax_no": null,
+    "check_code": null,
+    "remark": null,
+    "issuer": null,
+    "train_no": "G123",
+    "departure_station": "北京南",
+    "arrival_station": "上海虹桥",
+    "seat_class": "二等座",
+    "seat_no": null,
+    "passenger_name": "张三",
+    "line_items": [],
+    "has_signature": false,
+    "source": "text",
+    "risk_flags": []
+  },
+  "tickets": [
+    {
+      "invoice_input": {
+        "direction": "travel",
+        "purpose": "上海客户拜访",
+        "declared_amount": 528.5,
+        "payment_method": "personal",
+        "employee_id": "1001",
+        "mode": "advance",
+        "app_id": "",
+        "file_name": "legacy.txt"
+      },
+      "invoice_data": {
+        "invoice_no": "INV-DEMO-003",
+        "invoice_type": "火车票",
+        "date": "2026-12-27",
+        "amount": 528.5,
+        "title": "北京南-上海虹桥",
+        "tax_amount": null,
+        "tax_rate": null,
+        "buyer_name": null,
+        "buyer_tax_no": null,
+        "seller_name": null,
+        "seller_tax_no": null,
+        "check_code": null,
+        "remark": null,
+        "issuer": null,
+        "train_no": "G123",
+        "departure_station": "北京南",
+        "arrival_station": "上海虹桥",
+        "seat_class": "二等座",
+        "seat_no": null,
+        "passenger_name": "张三",
+        "line_items": [],
+        "has_signature": false,
+        "source": "text",
+        "risk_flags": []
+      },
+      "verification": {
+        "verified": true,
+        "duplicate": false,
+        "note": "票面信息一致（真伪通过；查重走发票池）"
+      },
+      "compliance_checks": [
+        {
+          "item": "发票日期在出差申请区间内",
+          "passed": true,
+          "detail": "2026-12-27"
+        },
+        {
+          "item": "高铁席别不超本人职级标准",
+          "passed": true,
+          "detail": "二等座 / 职级「普通员工」可报至 二等座"
+        }
+      ]
+    }
+  ],
+  "rejected": [],
+  "total_amount": 528.5,
+  "verification": {
+    "verified": true,
+    "duplicate": false,
+    "note": "票面信息一致（真伪通过；查重走发票池）"
+  },
+  "advance_application": {
+    "app_id": "ADV20261227-001",
+    "employee_id": "1001",
+    "direction": "travel",
+    "start_date": "2026-12-24",
+    "end_date": "2026-12-31",
+    "valid_until": "2027-01-30",
+    "estimated_amount": 2000.0,
+    "purpose": "上海客户拜访",
+    "status": "active",
+    "created_at": "2026-12-27",
+    "reserved_amount": 0.0
+  },
+  "compliance_checks": [
+    {
+      "item": "发票日期在出差申请区间内",
+      "passed": true,
+      "detail": "2026-12-27"
+    },
+    {
+      "item": "高铁席别不超本人职级标准",
+      "passed": true,
+      "detail": "二等座 / 职级「普通员工」可报至 二等座"
+    },
+    {
+      "item": "报销金额未超事前申请预估金额",
+      "passed": true,
+      "detail": "本票 ¥528.50 / 已占用 ¥0.00 / 预估 ¥2000.00"
+    }
+  ],
+  "policy_basis": [
+    {
+      "clause_id": "差旅费:3.1 城市间交通费标准",
+      "source": "差旅费",
+      "text": "3.1 城市间交通费标准\n- 按职务级别乘坐对应等级交通工具：高管可乘坐高铁商务座、飞机头等舱；总监可乘坐高铁一等座、飞机经济舱；普通员工乘坐高铁二等座、飞机经济舱。\n- 未按规定等级乘坐交通工具的，超支部分由个人自理，公司不予报销。\n- 民航发展基金、燃油附加费可凭据报销；每人次可购买交通意外保险一份。\n- 出差交通应优先通过公司集采平台预订，原则上禁止个人自行购买后报销。",
+      "score": 9.053
+    },
+    {
+      "clause_id": "差旅费:3.5 报销管理",
+      "source": "差旅费",
+      "text": "3.5 报销管理\n- 差旅费凭据据实报销：交通费按乘坐等级凭据报销，订票费、经批准发生的退票改签费、交通意外保险费凭据报销。\n- 差旅费须分次、按出差地点分开填列，出差返回后 5-10 个工作日内办理报销。\n- 未按规定开支差旅费的，超支部分由个人自理。",
+      "score": 4.04
+    },
+    {
+      "clause_id": "业务招待费:4.1 事前审批",
+      "source": "业务招待费",
+      "text": "4.1 事前审批\n- 招待客户须事先提交招待审批单，写明招待对象、人数与预算金额，经部门负责人、分管领导批准后执行。\n- 宴请客户须经总经理批准后方可报销。",
+      "score": 3.016
+    }
+  ],
+  "approval_chain": [
+    {
+      "role": "直属上级",
+      "id": "2001",
+      "name": "李四",
+      "dept": "销售部",
+      "email": ""
+    }
+  ],
+  "return_reason": null,
+  "approval_records": [
+    {
+      "role": "直属上级",
+      "decision": "approve",
+      "actor": "2001",
+      "comment": "票面核对通过",
+      "time": "2026-12-27T01:22:06"
+    },
+    {
+      "role": "财务出纳",
+      "decision": "pay",
+      "actor": "3001",
+      "comment": "模拟付款确认",
+      "time": "2026-12-27T01:22:06"
+    }
+  ],
+  "decision": {
+    "action": "approve",
+    "comment": "票面核对通过",
+    "actor": "2001"
+  },
+  "payment": {
+    "actor": "3001",
+    "comment": "模拟付款确认",
+    "time": "2026-12-27T01:22:06"
+  },
+  "paused": false,
+  "messages": [],
+  "emails": []
+}

@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import datetime
 
@@ -195,7 +196,10 @@ class SqliteStorage(IdentityStorage):
 
     # ================= 报销请求 =================
 
-    def upsert_request(self, request_id: str, state: dict, status: str, current_step: str) -> None:
+    def upsert_request(
+        self, request_id: str, state: dict, status: str, current_step: str, *, record: dict | None = None,
+    ) -> None:
+        """保存请求状态，可在同一事务内追加操作记录，避免付款只落一半。"""
         # 作用：INSERT ... ON CONFLICT 整体覆盖保存
         # 业务：每次图执行完（中断点/终态）都落一次，重启后状态仍在
         with self._lock:
@@ -211,6 +215,8 @@ class SqliteStorage(IdentityStorage):
                          updated_at = excluded.updated_at""",
                     (request_id, _json_dumps(state), status, current_step, _now(), _now()),
                 )
+                if record is not None:
+                    self._insert_approval_record(conn, request_id, record)
                 conn.commit()
             finally:
                 conn.close()
@@ -231,6 +237,9 @@ class SqliteStorage(IdentityStorage):
         *,
         employee_id: str | None = None,
         approver_id: str | None = None,
+        visible: Callable[[dict], bool] | None = None,
+        resolve: Callable[[dict], dict] | None = None,
+        actions: Callable[[dict], list[str]] | None = None,
     ) -> list[dict]:
         # 作用：返回请求摘要列表（管理端列表/驾驶舱数据源）
         # 业务：#70 数据隔离——employee_id="我的单据"；approver_id="我的待办"（按当前步骤审批人过滤）
@@ -239,7 +248,7 @@ class SqliteStorage(IdentityStorage):
             try:
                 sql = "SELECT * FROM requests"
                 params: tuple = ()
-                if status:
+                if status and resolve is None:
                     sql += " WHERE status = ?"
                     params = (status,)
                 sql += " ORDER BY created_at DESC"
@@ -249,15 +258,28 @@ class SqliteStorage(IdentityStorage):
         summaries = []
         for row in rows:
             state = json.loads(row["state_json"])
+            # 作用：在途检查点可能领先于行，先投影，再按同一状态做筛选和授权。
+            if resolve is not None:
+                state = resolve(state)
+                if status and state.get("process_status") != status:
+                    continue
+            if visible is not None and not visible(state):
+                continue
             invoice = state.get("invoice_data") or {}
             summary = {
                 "request_id": row["request_id"],
-                "status": row["status"],
-                "current_step": row["current_step"],
+                "status": state.get("process_status", row["status"]),
+                "current_step": state.get("current_step", row["current_step"]),
                 "business_type": state.get("business_type", ""),
                 # #A 多票批：金额列 = Σ 被接受票面（total_amount）；旧单（无该键）回退单票 invoice_data.amount
                 "amount": state.get("total_amount") if state.get("total_amount") is not None else invoice.get("amount"),
                 "employee_id": state.get("invoice_input", {}).get("employee_id", ""),
+                "employee_dept_snapshot": state.get("employee_dept_snapshot"),
+                # 作用：只投影已保存的计数。历史单缺失与新单零风险分开。
+                "policy_version": state.get("policy_version"),
+                "review_count": (state.get("risk_report") or {}).get("review_count"),
+                "notice_count": (state.get("risk_report") or {}).get("notice_count"),
+                "rejected_count": len(state["rejected"]) if state.get("rejected") is not None else None,
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
             }
@@ -265,6 +287,8 @@ class SqliteStorage(IdentityStorage):
                 continue
             if approver_id and not is_todo_for(state, approver_id):
                 continue
+            if actions is not None:
+                summary["allowed_actions"] = actions(state)
             summaries.append(summary)
         return summaries
 
@@ -504,18 +528,19 @@ class SqliteStorage(IdentityStorage):
             finally:
                 conn.close()
 
-    def requeue_submission(self, request_id: str) -> None:
+    def requeue_submission(self, request_id: str, *, expected_status: str) -> bool:
         # 作用：failed|processing → pending（错误清空、计数归零）；单行全量复位，供 retry/周期回收
         with self._lock:
             conn = self._conn()
             try:
-                conn.execute(
+                cur = conn.execute(
                     """UPDATE submissions
                        SET status = 'pending', error = NULL, attempts = 0, updated_at = ?
-                       WHERE request_id = ?""",
-                    (_now(), request_id),
+                       WHERE request_id = ? AND status = ?""",
+                    (_now(), request_id, expected_status),
                 )
                 conn.commit()
+                return cur.rowcount == 1
             finally:
                 conn.close()
 
@@ -619,25 +644,26 @@ class SqliteStorage(IdentityStorage):
 
     # ================= 审批记录（审计） =================
 
+    @staticmethod
+    def _insert_approval_record(conn, request_id: str, record: dict) -> None:
+        """复用调用方事务，审批节点和付款确认共用留痕字段。"""
+        conn.execute(
+            """INSERT INTO approval_records (request_id, role, decision, actor, comment, time)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                request_id,
+                record.get("role", ""),
+                record.get("decision", ""),
+                record.get("actor", ""),
+                record.get("comment", ""),
+                record.get("time", _now()),
+            ),
+        )
+
     def add_approval_record(self, request_id: str, record: dict) -> None:
-        with self._lock:
-            conn = self._conn()
-            try:
-                conn.execute(
-                    """INSERT INTO approval_records (request_id, role, decision, actor, comment, time)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
-                    (
-                        request_id,
-                        record.get("role", ""),
-                        record.get("decision", ""),
-                        record.get("actor", ""),
-                        record.get("comment", ""),
-                        record.get("time", _now()),
-                    ),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        """审批节点单独追加一条决策。"""
+        with self._lock, closing(self._conn()) as conn, conn:
+            self._insert_approval_record(conn, request_id, record)
 
     def list_approval_records(self, request_id: str) -> list[dict]:
         with self._lock:
