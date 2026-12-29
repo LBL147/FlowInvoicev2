@@ -1,0 +1,28 @@
+{
+  "id": "P2",
+  "ms": 884,
+  "expected": [
+    "已批准，待出纳确认"
+  ],
+  "refs": [
+    "timeline"
+  ],
+  "diff": [],
+  "calls": 1,
+  "model": "deepseek-v4-flash",
+  "reason": null,
+  "mode": "llm",
+  "actual": [
+    "timeline"
+  ],
+  "facts": [
+    [
+      "stage",
+      "已批准，待出纳确认"
+    ]
+  ],
+  "returned": "deepseek-flash",
+  "input": 157,
+  "output": 22,
+  "tokens": 179
+}

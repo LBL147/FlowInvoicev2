@@ -1,4 +1,4 @@
-// S07 真实浏览器验收。node qa/browser_session.cjs <前端构建目录或 --dev> [--approval | --similar]。
+// S10 真实浏览器验收。--assistant 默认离线，仅该专项可追加 --online。
 const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
@@ -7,9 +7,18 @@ const path = require("node:path");
 const { setTimeout: wait } = require("node:timers/promises");
 const { chromium } = require("playwright");
 
-const python = path.resolve(".venv/Scripts/python.exe");
+const python = process.env.S14_PYTHON || path.resolve(".venv/Scripts/python.exe");
 const base = "http://127.0.0.1:5173";
 const env = { ...process.env, PYTHON_DOTENV_DISABLED: "1", PYTHONUTF8: "1", FLOWINVOICE_REDIS_DSN: "memory://" };
+delete env.DEEPSEEK_API_KEY;
+env.FLOWINVOICE_LLM_API_KEY = "";
+const assistant = process.argv.includes("--assistant");
+const rehearsal = process.argv.includes("--rehearse");
+const dashboard = rehearsal || process.argv.includes("--dashboard");
+if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && process.env.PYTHON_DOTENV_DISABLED === "1");
+const narrow = dashboard && process.argv.includes("--narrow");
+const wide = dashboard && process.argv.includes("--wide");
+const online = assistant && process.argv.includes("--online");
 const options = { env, windowsHide: true, stdio: "ignore" };
 const password = randomBytes(24).toString("hex");
 let step = "批次初始化";
@@ -25,9 +34,14 @@ async function ready(child, url, expected) {
   throw Error("启动超时");
 }
 
-async function verify(browser, directory, output) {
+async function verify(browser, directory, output, restart) {
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8"));
-  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: "zh-CN" });
+  // 作用：从登录开始固定主案例尺寸，窄屏同时验证系统减少动效偏好。
+  const viewport = narrow ? { width: 390, height: 844 } : wide ? { width: 1920, height: 1080 } : { width: 1366, height: 768 };
+  const context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
+    ...(rehearsal ? { serviceWorkers: "block", recordVideo: { dir: output, size: viewport } } : {}) });
+  if (rehearsal) await context.route("**/*", route =>
+    new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
   const errors = [];
@@ -36,7 +50,11 @@ async function verify(browser, directory, output) {
   context.on("request", (r) => {
     if (r.url().startsWith("http") && new URL(r.url()).origin !== base) errors.push("external");
   });
-  const results = { batch: manifest.batch, browser: browser.version(), frontend: path.basename(process.argv[2]), checks: [] };
+  const results = { batch: manifest.batch, browser: browser.version(), frontend: path.basename(process.argv[2]), viewport, checks: [] };
+  const show = rehearsal && require("./browser_rehearsal.cjs")(page, results, checkResponse);
+  async function checkResponse(action) {
+    return (await checkStatus("/api/assistant/ask", 200, action)).json();
+  }
   const passed = (check) => {
     results.checks.push(check);
     console.log("通过", check);
@@ -45,39 +63,85 @@ async function verify(browser, directory, output) {
   const menu = (name) => page.getByRole("menuitem", { name, exact: true });
   const button = (name) => page.getByRole("button", { name });
   const field = page.getByPlaceholder("请输入密码");
-  const shot = async (name) => {
-    if (await field.count()) assert.ok(!(await field.inputValue()));
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
-    await page.screenshot({ path: path.join(output, name + ".png"), animations: "disabled" });
+  const shot = async (name, target = page) => {
+    const passwordField = target.getByPlaceholder("请输入密码");
+    if (await passwordField.count()) assert.ok(!(await passwordField.inputValue()));
+    assert.equal(await target.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
+    // 作用：等弹窗动画真正结束，避免只截到遮罩或刷新瞬间的加载状态。
+    const dialog = target.getByRole("dialog").last();
+    if (await dialog.isVisible()) {
+      await target.waitForFunction((el) => {
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && getComputedStyle(el).opacity === "1" && !el.getAnimations().length
+          && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }, await dialog.elementHandle());
+    }
+    await target.screenshot({ path: path.join(output, name + ".png"), animations: "disabled" });
+    if (show) await show.pause(name);
   };
   const checkStatus = async (url, status, action) => {
     const [response] = await Promise.all([page.waitForResponse((r) => r.url() === base + url), action()]);
     assert.equal(response.status(), status);
     return response;
   };
-  async function login(id, menus, valid = true) {
+  // 业务：核对工作台实际发起的列表请求，避免在浏览器中先取全量再按角色隐藏。
+  let homeQueries;
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (homeQueries && url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/auth/")) {
+      homeQueries.add(url.pathname + url.search);
+    }
+  });
+  async function login(id, menus, valid = true, stay = false) {
     step = "登录 " + id;
     const username = page.getByPlaceholder("请输入工号");
     await username.fill(id);
     await username.press("Tab");
     assert.ok(await field.evaluate((el) => el === document.activeElement));
     await field.fill(valid ? password : randomBytes(16).toString("hex"));
+    homeQueries = new Set();
     await checkStatus("/api/auth/login", valid ? 200 : 401, () => field.press("Enter"));
     if (!valid) {
       await text("账号或口令错误").waitFor();
+      await page.locator('input[placeholder="请输入密码"]:focus').waitFor();
       await shot("02-wrong-login");
       return;
     }
     await page.locator("header").filter({ hasText: id }).waitFor();
     assert.ok(await button("退出登录").isVisible());
-    await page.getByRole("heading", { name: menus[0] }).waitFor();
+    await page.getByRole("heading", { name: "工作台", exact: true }).waitFor();
+    await page.locator(".workbench-intro").filter({ hasText: id }).filter({ hasText: "模拟验真 · 模拟付款" }).waitFor();
     if (page.viewportSize().width < 992) await button("打开菜单").click();
-    await menu(menus[0]).waitFor();
-    await page.locator(".ant-menu-item-selected").filter({ hasText: menus[0] }).waitFor();
+    await menu("工作台").waitFor();
+    // 业务：核对菜单与工作台双入口，直属经理的审批权不授予公司汇总权。
+    assert.equal(await menu("财务看板").isVisible(), ["3001", "4001"].includes(id));
+    await page.locator(".ant-menu-item-selected").filter({ hasText: "工作台" }).waitFor();
     for (const item of ["提交报销", "审批中心", "出纳端", "我的报销", "事前申请"]) {
       assert.equal(await menu(item).isVisible(), menus.includes(item), item);
     }
-    passed(id + " 权限菜单");
+    const mobile = page.viewportSize().width < 992;
+    if (mobile) {
+      await page.keyboard.press("Escape");
+      await page.locator(".ant-drawer").waitFor({ state: "hidden" });
+    }
+    await page.locator(".queue-actions").waitFor();
+    assert.equal(await button("财务看板").isVisible(), ["3001", "4001"].includes(id));
+    const scope = menus.includes("我的报销") ? "employee_id=" + id
+      : menus.includes("审批中心") ? "approver_id=" + id : "status=approved";
+    assert.deepEqual([...homeQueries], ["/api/requests?" + scope]);
+    homeQueries = null;
+    if (!stay) {
+      // 作用：旧用例从新的默认首页进入原业务页，保留原菜单、标题和键盘断言。
+      await button(menus[0] === "提交报销" ? "提交报销" : "进入" + menus[0]).click();
+      await page.getByRole("heading", { name: menus[0], exact: true }).waitFor();
+      if (mobile) await button("打开菜单").click();
+      await page.locator(".ant-menu-item-selected").filter({ hasText: menus[0] }).waitFor();
+      if (narrow && mobile) {
+        await page.keyboard.press("Escape");
+        await page.locator(".ant-drawer").waitFor({ state: "hidden" });
+      }
+    }
+    passed(id + " 工作台与权限菜单");
   }
   async function logout() {
     step = "退出";
@@ -86,6 +150,7 @@ async function verify(browser, directory, output) {
     assert.equal(await page.locator("header").count(), 0);
   }
 
+  if (show) await show.open(shot);
   step = "匿名访问";
   const history = "/api/requests/" + manifest.history_request_id;
   assert.equal((await context.request.get(base + history)).status(), 401);
@@ -93,13 +158,27 @@ async function verify(browser, directory, output) {
   await field.waitFor();
   await shot("01-login");
   const employee = ["提交报销", "我的报销", "事前申请"];
-  await login("1001", employee, false);
-  passed("匿名详情和 me 401，错误登录 401");
-  await login("1001", employee);
+  if (!show) {
+    await login("1001", employee, false);
+    passed("匿名详情和 me 401，错误登录 401");
+  }
+  await login("1001", employee, true, true);
   step = "刷新恢复";
   await checkStatus("/api/auth/me", 200, () => page.reload());
+  if (narrow) await button("打开菜单").click();
   await menu("提交报销").waitFor();
+  if (narrow) {
+    await page.locator(".nav-drawer:focus-within").waitFor();
+    await shot("03-nav");
+    await page.keyboard.press("Escape");
+    await page.locator(".menu-toggle:focus").waitFor();
+    await page.locator(".nav-drawer").waitFor({ state: "hidden" });
+    assert.ok(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches
+      && getComputedStyle(document.querySelector(".menu-toggle")).transitionDuration === "0s"));
+    passed("菜单焦点、Esc 恢复及减少动效");
+  }
   assert.ok((await page.locator("header").innerText()).includes("张三"));
+  await button("全部报销").waitFor();
   await shot("03-refresh");
   passed("刷新恢复身份");
 
@@ -109,6 +188,32 @@ async function verify(browser, directory, output) {
     await page.locator(".ant-select-selector").click();
     await page.locator(".ant-select-item-option").filter({ hasText: manifest.app_id }).click();
   };
+  // 业务：成功后显示最新只读详情，再关闭返回已刷新的队列。
+  const closeResult = async () => {
+    await page.locator(".decision").getByRole("button", { name: "关闭详情" }).click();
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+  };
+  if (dashboard || assistant || process.argv.includes("--workbench") || process.argv.includes("--detail")) {
+    const script = dashboard ? "./browser_dashboard.cjs" : assistant ? "./browser_assistant.cjs"
+      : process.argv.includes("--detail") ? "./browser_detail.cjs" : "./browser_workbench.cjs";
+    await require(script)({
+      online, output, base, browser, password, show,
+      closeResult, restart,
+      page, context, directory, manifest, results, login, logout, employee, menu, text, button,
+      checkStatus, shot, passed, get, submit, selectAdvance, stage: (name) => { step = name; },
+    });
+    assert.deepEqual(errors, []);
+    if (show) {
+      await show.finish(shot);
+      assert.deepEqual(errors, []);
+      const video = page.video();
+      await context.close();
+      results.video = path.basename(await video.path());
+    }
+    fs.writeFileSync(path.join(output, "checks.json"), JSON.stringify(results, null, 2) + "\n", { flag: "wx" });
+    return;
+  }
+  await button("提交报销").click();
   if (process.argv.includes("--similar")) {
     // 业务：B06 独占新批，换票号和销方，保持日期、员工一致。
     const rail = manifest.tickets[0];
@@ -120,8 +225,11 @@ async function verify(browser, directory, output) {
       ["C", "1000", "山海客运有限公司", 0],
     ]) {
       step = "B06 提交 " + suffix;
-      if (ids.length) await checkStatus("/api/auth/me", 200, () => page.reload());
-      const raw = source.replace(rail.invoice_no, "S07-" + suffix).replace("528.50", amount + ".00");
+      if (ids.length) {
+        await checkStatus("/api/auth/me", 200, () => page.reload());
+        await button("提交报销").click();
+      }
+      const raw = source.replace(rail.invoice_no, "S08-" + suffix).replace("528.50", amount + ".00");
       await page.locator('input[type="file"]').setInputFiles({
         name: suffix + ".txt", mimeType: "text/plain", buffer: Buffer.from(raw + "\n销售方名称: " + seller + "\n"),
       });
@@ -162,6 +270,7 @@ async function verify(browser, directory, output) {
     const approved = await response.json();
     assert.equal(approved.status, "approved");
     assert.equal(approved.total_amount, 1000);
+    await closeResult();
     await modal.waitFor({ state: "hidden" });
     await logout();
     passed("首单未回填，第二单仅 R01，直属经理空意见批准 1,000 元");
@@ -198,6 +307,9 @@ async function verify(browser, directory, output) {
     await page.locator('input[type="file"]').setInputFiles(files);
     await selectAdvance();
     await page.getByPlaceholder("如：上海客户拜访往返高铁").fill("上海客户拜访往返及住宿");
+    const selected = await page.locator(".ant-select-selection-item").innerText();
+    for (const field of [manifest.app_id, "¥1,800.00", "¥0.00", "已占用", "可用余额"]) assert.ok(selected.includes(field));
+    await page.locator(".ant-select-selection-item").scrollIntoViewIfNeeded();
     await shot("05-selection");
     const main = await (await checkStatus("/api/reimburse", 200, submit)).json();
     const rid = main.request_id;
@@ -314,6 +426,7 @@ async function verify(browser, directory, output) {
       assert.equal(result.current_step, next);
       assert.equal(result.decision.actor, id);
       assert.deepEqual(result.allowed_actions, []);
+      await closeResult();
       await page.locator(".ant-modal").waitFor({ state: "hidden" });
       assert.equal((await get(pathMain)).status(), 200);
       passed(id + " 空意见 400，补填后推进，已处理单可查");
@@ -344,6 +457,7 @@ async function verify(browser, directory, output) {
     fs.writeFileSync(path.join(output, "paid-response.json"), sample + "\n", { flag: "wx" });
     assert.equal((await post(pathMain + "/pay", {})).status(), 403);
     assert.deepEqual((await read(pathMain)).approval_records.map((r) => r.actor), ["2001", "4001", "3001"]);
+    await closeResult();
     await page.getByText(/已打款（2）/).click();
     await text(rid).waitFor();
     await shot("15-paid");
@@ -506,6 +620,7 @@ async function verify(browser, directory, output) {
   assert.ok((await (await get("/api/requests?status=approved")).json()).some((r) => r.request_id === detail.request_id));
   await empty("/api/requests?approver_id=2001");
   passed("李四待办原件 200、任务 404，批准后可查已处理单且待办为空");
+  await closeResult();
   await page.locator(".ant-modal").waitFor({ state: "hidden" });
   await logout();
   await login("4001", ["审批中心"]);
@@ -532,6 +647,7 @@ async function verify(browser, directory, output) {
   assert.equal(await page.getByRole("link", { name: /查看原件/ }).count(), 0);
   const paid = await checkStatus(request + "/pay", 200, () => pay.click());
   assert.equal((await paid.json()).payment.actor, "3001");
+  await closeResult();
   await page.getByText(/已打款（2）/).waitFor();
   passed("李四复核和赵六确认模拟付款，操作记录为 2001/3001");
   await logout();
@@ -547,11 +663,16 @@ async function verify(browser, directory, output) {
     return route.fulfill({ json: { request_id: detail.request_id, status: queries === 2 ? "succeeded" : "pending" } });
   });
   await page.locator('input[type="file"]').setInputFiles(file);
+  await selectAdvance();
   await checkStatus("/api/reimburse", 202, submit);
   await text("正在提交报销（异步后台处理）").waitFor();
   await text(detail.request_id).waitFor();
   await original.waitFor();
   assert.equal(queries, 2);
+  await menu("工作台").click();
+  await button("提交报销").click();
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await selectAdvance();
   await checkStatus("/api/reimburse", 202, submit);
   await text("正在提交报销（异步后台处理）").waitFor();
   await logout();
@@ -590,6 +711,7 @@ async function verify(browser, directory, output) {
   await page.locator(".ant-modal textarea").fill("已核对住宿与出差预算，批准超额部分");
   const decision = await checkStatus("/api/requests/" + multi.request_id + "/decide", 200, () => approve.click());
   assert.equal((await decision.json()).status, "approved");
+  await closeResult();
   await page.locator(".ant-modal").waitFor({ state: "hidden" });
   await logout();
 
@@ -734,22 +856,36 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = "s07-browser-" + randomBytes(5).toString("hex");
+  const name = (rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
-  const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts"],
+  const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts", ...(dashboard ? ["--with-dashboard"] : [])],
     { env, windowsHide: true, input: password + "\n" });
   assert.equal(created.status, 0);
   const root = ".flowinvoice/batches";
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve("output/playwright/s07");
+  const evidence = path.resolve(rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
   console.log(batch);
-  const api = spawn(python, [...seed, "--serve", batch, "--port", "8000"], options);
+  const start = (blocked = false) => spawn(python, [
+    ...(blocked ? ["-m", "qa.assistant_disconnected"] : seed), "--serve", batch, "--port", "8000",
+    ...(online && !blocked ? ["--assistant-online"] : []),
+  ], options);
+  let api = start();
+  async function restart(blocked = false) {
+    // 作用：只结束本脚本创建的服务，等待退出后在同一新批恢复检查点。
+    const before = api.pid;
+    const stopped = require("node:events").once(api, "exit");
+    assert.ok(api.kill());
+    await stopped;
+    api = start(blocked);
+    await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
+    return { before, after: api.pid };
+  }
   const host = ["--host", "127.0.0.1", "--port", "5173", "--strictPort"];
   const web = dev
     ? spawn("npm.cmd --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort", { ...options, shell: true })
@@ -760,8 +896,9 @@ async function main() {
     step = "本地服务启动";
     await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
     await ready(web, base + "/api/auth/me", 401);
-    browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
-    await verify(browser, path.resolve(root, batch), output);
+    browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+      args: rehearsal ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+    await verify(browser, path.resolve(root, batch), output, restart);
   } finally {
     // 作用：Windows 的 npm.cmd 启动子进程，结束本次创建的开发服务及其 Vite 子进程。
     if (dev && web.exitCode === null) spawnSync("taskkill", ["/PID", String(web.pid), "/T", "/F"], options);
@@ -772,7 +909,8 @@ async function main() {
 }
 
 main().catch((error) => {
+  if (rehearsal) console.error(error.message.match(/net::ERR_[A-Z_]+/)?.[0] ?? "S14");
   // 作用：浏览器原始异常可能包含表单值，只输出失败阶段与代码位置。
-  console.error(step, error.name, error.stack.split("\n").filter((line) => line.includes("browser_session.cjs")));
+  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
   process.exitCode = 1;
 });

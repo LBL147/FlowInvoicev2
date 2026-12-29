@@ -1,0 +1,69 @@
+{
+  "batch": "20261229-s13-browser-e17e28dfe8",
+  "browser": "143.0.7499.4",
+  "frontend": "build-s13-a17492af72",
+  "viewport": {
+    "width": 1366,
+    "height": 768
+  },
+  "checks": [
+    "匿名详情和 me 401，错误登录 401",
+    "1001 工作台与权限菜单",
+    "刷新恢复身份",
+    "B06 远行客运有限公司 1100 元，提示 0 项",
+    "B06 远行客运有限公司 1000 元，提示 1 项",
+    "B06 山海客运有限公司 1000 元，提示 0 项",
+    "2001 工作台与权限菜单",
+    "首单未回填，第二单仅 R01，直属经理空意见批准 1,000 元"
+  ],
+  "notice": {
+    "rule_id": "R01",
+    "scope": "request",
+    "action": "notice",
+    "basis": "同一员工，开票日 2026-12-29，销售方按规范全名匹配，各单有效总额均低于门槛",
+    "clause_ref": "差旅演示补充条款:相似报销提示",
+    "ticket_ref": null,
+    "upload_index": null,
+    "observed": "2100.00",
+    "limit": "2000.00",
+    "difference": null,
+    "suggestion": "建议核对相似报销，可正常审批，无需为此填写批注。",
+    "line_index": null,
+    "nights": null,
+    "estimated": null,
+    "grade": null,
+    "app_id": null,
+    "reserved_amount": null,
+    "current_amount": null,
+    "face_amount": null,
+    "ratio": null,
+    "invoice_date": "2026-12-29",
+    "matches": [
+      {
+        "request_id": "REIM20261229-004",
+        "amount": "1000.00",
+        "tickets": [
+          {
+            "ticket_ref": "REIM20261229-004#1",
+            "amount": "1000.00"
+          }
+        ]
+      },
+      {
+        "request_id": "REIM20261229-003",
+        "amount": "1100.00",
+        "tickets": [
+          {
+            "ticket_ref": "REIM20261229-003#1",
+            "amount": "1100.00"
+          }
+        ]
+      }
+    ]
+  },
+  "ids": [
+    "REIM20261229-003",
+    "REIM20261229-004",
+    "REIM20261229-005"
+  ]
+}

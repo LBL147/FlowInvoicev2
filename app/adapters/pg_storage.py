@@ -277,6 +277,14 @@ class PgStorage(IdentityStorage):
             ).fetchone()
             return row["state_json"] if row else None  # JSONB 自动反序列化为 dict
 
+    def dashboard_states(self) -> list[dict]:
+        """与 SQLite 同口径，JSONB 直接返回单据快照。"""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT state_json FROM requests WHERE status IN ('in_review','approved','paid') ORDER BY request_id DESC"
+            ).fetchall()
+        return [row["state_json"] for row in rows]
+
     def list_requests(
         self,
         status: str | None = None,

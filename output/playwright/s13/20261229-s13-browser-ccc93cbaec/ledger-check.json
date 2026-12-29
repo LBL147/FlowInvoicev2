@@ -1,0 +1,45 @@
+{
+  "batch": "20261229-s13-browser-ccc93cbaec",
+  "request_id": "REIM20261229-005",
+  "app_id": "ADV20261229-001",
+  "manifest_match": true,
+  "stages_max_abs_diff_cents": [
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "accepted": [
+    "528.5",
+    "1021.5",
+    "450.0"
+  ],
+  "rejected": "260.00",
+  "actions": [
+    [
+      "2001",
+      "approve"
+    ],
+    [
+      "4001",
+      "approve"
+    ],
+    [
+      "3001",
+      "pay"
+    ]
+  ],
+  "reservations": [
+    [
+      "REIM20261229-005",
+      2000.0
+    ]
+  ],
+  "duplicate_payments": 0,
+  "integrity": [
+    "ok",
+    "ok"
+  ],
+  "foreign_key_errors": 0
+}

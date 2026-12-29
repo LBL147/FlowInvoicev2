@@ -74,6 +74,10 @@ class StorageProvider(ABC):
         """按单号取请求状态（dict）"""
 
     @abstractmethod
+    def dashboard_states(self) -> list[dict]:
+        """按主键倒序读取看板候选快照，每单一行，保留入审票和付款时间供共享层核算。"""
+
+    @abstractmethod
     def list_requests(
         self,
         status: str | None = None,

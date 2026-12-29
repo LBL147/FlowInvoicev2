@@ -1,0 +1,25 @@
+{
+  "id": "P2",
+  "ms": 403,
+  "expected": [
+    "已批准，待出纳确认"
+  ],
+  "refs": [
+    "timeline"
+  ],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [
+    "timeline"
+  ],
+  "facts": [
+    [
+      "stage",
+      "已批准，待出纳确认"
+    ]
+  ],
+  "returned": null
+}

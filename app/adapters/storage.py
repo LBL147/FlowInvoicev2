@@ -231,6 +231,14 @@ class SqliteStorage(IdentityStorage):
             finally:
                 conn.close()
 
+    def dashboard_states(self) -> list[dict]:
+        """单次读取未退回、未作废的主单，避免与票、审批表联乘。"""
+        with self._lock, closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT state_json FROM requests WHERE status IN ('in_review','approved','paid') ORDER BY request_id DESC"
+            ).fetchall()
+        return [json.loads(row["state_json"]) for row in rows]
+
     def list_requests(
         self,
         status: str | None = None,

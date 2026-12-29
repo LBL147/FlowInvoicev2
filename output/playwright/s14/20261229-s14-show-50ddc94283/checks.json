@@ -1,0 +1,714 @@
+{
+  "batch": "20261229-s14-show-50ddc94283",
+  "browser": "143.0.7499.4",
+  "frontend": "build-s14-10427424ac",
+  "viewport": {
+    "width": 1366,
+    "height": 768
+  },
+  "checks": [
+    "1001 工作台与权限菜单",
+    "刷新恢复身份",
+    "3001 工作台与权限菜单",
+    "04-baseline 同范围四卡、六个月、分类、全量已付与待付、预算一致",
+    "1001 工作台与权限菜单",
+    "逐票切换、两项超额、助手 Esc 恢复和酒店票及条款引用聚焦",
+    "3001 工作台与权限菜单",
+    "07-submitted 同范围四卡、六个月、分类、全量已付与待付、预算一致",
+    "2001 工作台与权限菜单",
+    "2001 批注校验聚焦、批准后焦点回到队列",
+    "1001 工作台与权限菜单",
+    "3001 工作台与权限菜单",
+    "08-reviewed 同范围四卡、六个月、分类、全量已付与待付、预算一致",
+    "4001 工作台与权限菜单",
+    "4001 批注校验聚焦、批准后焦点回到队列",
+    "员工无入口，领导仅汇总，未发明细请求，直接读取 403",
+    "1001 工作台与权限菜单",
+    "3001 工作台与权限菜单",
+    "09-approved 同范围四卡、六个月、分类、全量已付与待付、预算一致",
+    "1001 工作台与权限菜单",
+    "3001 工作台与权限菜单",
+    "11-paid 同范围四卡、六个月、分类、全量已付与待付、预算一致",
+    "付款后重进和手动刷新，已付卡找到原单，详情无原件，员工可查付款记录及负余额",
+    "1001 工作台与权限菜单"
+  ],
+  "questions": [
+    {
+      "question": "为什么只报了 2,000 元？",
+      "answer": "上传 4 张共 2260.00 元。第 4 张 260.00 元 因票号重复拒收。入审 3 张合计 2000.00 元。",
+      "mode": "rules",
+      "citations": [
+        "#4"
+      ],
+      "as_of": "2026-12-29T15:15:19+08:00",
+      "ms": 521,
+      "calls": 0
+    },
+    {
+      "question": "酒店超了多少，依据是什么？",
+      "answer": "第 3 张住宿每晚 450.00 元，演示上限 300.00 元，超额 150.00 元。依据 travel-demo-v1 的差旅费:3.2 住宿费限额。",
+      "mode": "rules",
+      "citations": [
+        "#3",
+        "差旅费:3.2 住宿费限额"
+      ],
+      "as_of": "2026-12-29T15:15:25+08:00",
+      "ms": 87,
+      "calls": 0
+    },
+    {
+      "question": "现在轮到谁，为什么还没到账？",
+      "answer": "已记录模拟付款。模拟付款不代表银行到账。",
+      "mode": "rules",
+      "citations": [
+        "timeline"
+      ],
+      "as_of": "2026-12-29T15:16:55+08:00",
+      "ms": 467,
+      "calls": 0
+    }
+  ],
+  "marks_ms": {
+    "00-baseline": 154,
+    "01-login": 10667,
+    "03-refresh": 12428,
+    "04-baseline": 14656,
+    "05-selection": 19778,
+    "06-tickets": 23287,
+    "06-ticket-4": 29409,
+    "06-ticket-3": 32537,
+    "06-ticket-1": 35662,
+    "06-T01": 36771,
+    "06-BUD01": 39886,
+    "ask-M1": 44005,
+    "ask-C1": 50232,
+    "06-assistant": 56403,
+    "06-hotel": 58314,
+    "06-clause": 62756,
+    "07-submitted": 69570,
+    "08-reviewed-queue": 73557,
+    "08-reviewed-open": 75198,
+    "08-reviewed-required": 78457,
+    "08-reviewed-comment": 81633,
+    "08-reviewed": 86145,
+    "09-approved-queue": 90144,
+    "09-approved-open": 91745,
+    "09-approved-required": 94954,
+    "09-approved-comment": 98132,
+    "09-leader": 101650,
+    "09-approved": 105985,
+    "09-approved-pending": 109198,
+    "10-confirm": 113128,
+    "10-budget": 117379,
+    "11-paid": 121748,
+    "12-paid-original": 125670,
+    "10-timeline": 133155,
+    "ask-P3": 139808,
+    "13-summary": 147011
+  },
+  "start_utc": "2026-12-29T07:14:35.802Z",
+  "stages": [
+    {
+      "name": "04-baseline",
+      "reserved": 0,
+      "remaining": 1800,
+      "overview": {
+        "as_of": "2026-12-29T15:14:50+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "drilldown_metrics": [
+          "approved",
+          "paid"
+        ],
+        "metrics": {
+          "in_review": "0.00",
+          "approved": "0.00",
+          "paid": "2260.00",
+          "needs_comment": 0
+        },
+        "trend": [
+          {
+            "month": "2026-07",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-08",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-09",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-10",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-11",
+            "amount": "260.00"
+          },
+          {
+            "month": "2026-12",
+            "amount": "2260.00"
+          }
+        ],
+        "categories": [
+          {
+            "invoice_type": "打车行程单",
+            "amount": "260.00"
+          },
+          {
+            "invoice_type": "机票",
+            "amount": "1021.50"
+          },
+          {
+            "invoice_type": "火车票",
+            "amount": "528.50"
+          },
+          {
+            "invoice_type": "酒店发票",
+            "amount": "450.00"
+          }
+        ]
+      },
+      "paid": {
+        "as_of": "2026-12-29T15:14:50+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "paid",
+        "page": 1,
+        "page_size": 10,
+        "total": 2,
+        "total_amount": "2260.00",
+        "items": [
+          {
+            "request_id": "REIM20261229-002",
+            "status": "paid",
+            "dept": "销售部",
+            "expense_group": "travel",
+            "amount": "260.00",
+            "payment_time": "2026-12-29T15:14:31+08:00"
+          },
+          {
+            "request_id": "REIM20261130-004",
+            "status": "paid",
+            "dept": "研发部",
+            "expense_group": "travel",
+            "amount": "2000.00",
+            "payment_time": "2026-12-01T00:00:00+08:00"
+          }
+        ]
+      },
+      "pending": {
+        "as_of": "2026-12-29T15:14:53+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "approved",
+        "page": 1,
+        "page_size": 10,
+        "total": 0,
+        "total_amount": "0.00",
+        "items": []
+      },
+      "difference_cents": 0
+    },
+    {
+      "name": "07-submitted",
+      "reserved": 0,
+      "remaining": 1800,
+      "overview": {
+        "as_of": "2026-12-29T15:15:45+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "drilldown_metrics": [
+          "approved",
+          "paid"
+        ],
+        "metrics": {
+          "in_review": "2000.00",
+          "approved": "0.00",
+          "paid": "2260.00",
+          "needs_comment": 1
+        },
+        "trend": [
+          {
+            "month": "2026-07",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-08",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-09",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-10",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-11",
+            "amount": "260.00"
+          },
+          {
+            "month": "2026-12",
+            "amount": "2260.00"
+          }
+        ],
+        "categories": [
+          {
+            "invoice_type": "打车行程单",
+            "amount": "260.00"
+          },
+          {
+            "invoice_type": "机票",
+            "amount": "1021.50"
+          },
+          {
+            "invoice_type": "火车票",
+            "amount": "528.50"
+          },
+          {
+            "invoice_type": "酒店发票",
+            "amount": "450.00"
+          }
+        ]
+      },
+      "paid": {
+        "as_of": "2026-12-29T15:15:45+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "paid",
+        "page": 1,
+        "page_size": 10,
+        "total": 2,
+        "total_amount": "2260.00",
+        "items": [
+          {
+            "request_id": "REIM20261229-002",
+            "status": "paid",
+            "dept": "销售部",
+            "expense_group": "travel",
+            "amount": "260.00",
+            "payment_time": "2026-12-29T15:14:31+08:00"
+          },
+          {
+            "request_id": "REIM20261130-004",
+            "status": "paid",
+            "dept": "研发部",
+            "expense_group": "travel",
+            "amount": "2000.00",
+            "payment_time": "2026-12-01T00:00:00+08:00"
+          }
+        ]
+      },
+      "pending": {
+        "as_of": "2026-12-29T15:15:48+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "approved",
+        "page": 1,
+        "page_size": 10,
+        "total": 0,
+        "total_amount": "0.00",
+        "items": []
+      },
+      "difference_cents": 0
+    },
+    {
+      "name": "08-reviewed",
+      "reserved": 0,
+      "remaining": 1800,
+      "overview": {
+        "as_of": "2026-12-29T15:16:01+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "drilldown_metrics": [
+          "approved",
+          "paid"
+        ],
+        "metrics": {
+          "in_review": "2000.00",
+          "approved": "0.00",
+          "paid": "2260.00",
+          "needs_comment": 1
+        },
+        "trend": [
+          {
+            "month": "2026-07",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-08",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-09",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-10",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-11",
+            "amount": "260.00"
+          },
+          {
+            "month": "2026-12",
+            "amount": "2260.00"
+          }
+        ],
+        "categories": [
+          {
+            "invoice_type": "打车行程单",
+            "amount": "260.00"
+          },
+          {
+            "invoice_type": "机票",
+            "amount": "1021.50"
+          },
+          {
+            "invoice_type": "火车票",
+            "amount": "528.50"
+          },
+          {
+            "invoice_type": "酒店发票",
+            "amount": "450.00"
+          }
+        ]
+      },
+      "paid": {
+        "as_of": "2026-12-29T15:16:01+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "paid",
+        "page": 1,
+        "page_size": 10,
+        "total": 2,
+        "total_amount": "2260.00",
+        "items": [
+          {
+            "request_id": "REIM20261229-002",
+            "status": "paid",
+            "dept": "销售部",
+            "expense_group": "travel",
+            "amount": "260.00",
+            "payment_time": "2026-12-29T15:14:31+08:00"
+          },
+          {
+            "request_id": "REIM20261130-004",
+            "status": "paid",
+            "dept": "研发部",
+            "expense_group": "travel",
+            "amount": "2000.00",
+            "payment_time": "2026-12-01T00:00:00+08:00"
+          }
+        ]
+      },
+      "pending": {
+        "as_of": "2026-12-29T15:16:04+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "approved",
+        "page": 1,
+        "page_size": 10,
+        "total": 0,
+        "total_amount": "0.00",
+        "items": []
+      },
+      "difference_cents": 0
+    },
+    {
+      "name": "09-approved",
+      "reserved": 2000,
+      "remaining": -200,
+      "overview": {
+        "as_of": "2026-12-29T15:16:21+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "drilldown_metrics": [
+          "approved",
+          "paid"
+        ],
+        "metrics": {
+          "in_review": "0.00",
+          "approved": "2000.00",
+          "paid": "2260.00",
+          "needs_comment": 0
+        },
+        "trend": [
+          {
+            "month": "2026-07",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-08",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-09",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-10",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-11",
+            "amount": "260.00"
+          },
+          {
+            "month": "2026-12",
+            "amount": "2260.00"
+          }
+        ],
+        "categories": [
+          {
+            "invoice_type": "打车行程单",
+            "amount": "260.00"
+          },
+          {
+            "invoice_type": "机票",
+            "amount": "1021.50"
+          },
+          {
+            "invoice_type": "火车票",
+            "amount": "528.50"
+          },
+          {
+            "invoice_type": "酒店发票",
+            "amount": "450.00"
+          }
+        ]
+      },
+      "paid": {
+        "as_of": "2026-12-29T15:16:21+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "paid",
+        "page": 1,
+        "page_size": 10,
+        "total": 2,
+        "total_amount": "2260.00",
+        "items": [
+          {
+            "request_id": "REIM20261229-002",
+            "status": "paid",
+            "dept": "销售部",
+            "expense_group": "travel",
+            "amount": "260.00",
+            "payment_time": "2026-12-29T15:14:31+08:00"
+          },
+          {
+            "request_id": "REIM20261130-004",
+            "status": "paid",
+            "dept": "研发部",
+            "expense_group": "travel",
+            "amount": "2000.00",
+            "payment_time": "2026-12-01T00:00:00+08:00"
+          }
+        ]
+      },
+      "pending": {
+        "as_of": "2026-12-29T15:16:24+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "approved",
+        "page": 1,
+        "page_size": 10,
+        "total": 1,
+        "total_amount": "2000.00",
+        "items": [
+          {
+            "request_id": "REIM20261229-005",
+            "status": "approved",
+            "dept": "销售部",
+            "expense_group": "travel",
+            "amount": "2000.00",
+            "payment_time": null
+          }
+        ]
+      },
+      "difference_cents": 0
+    },
+    {
+      "name": "11-paid",
+      "reserved": 2000,
+      "remaining": -200,
+      "overview": {
+        "as_of": "2026-12-29T15:16:37+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "drilldown_metrics": [
+          "approved",
+          "paid"
+        ],
+        "metrics": {
+          "in_review": "0.00",
+          "approved": "0.00",
+          "paid": "4260.00",
+          "needs_comment": 0
+        },
+        "trend": [
+          {
+            "month": "2026-07",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-08",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-09",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-10",
+            "amount": "0.00"
+          },
+          {
+            "month": "2026-11",
+            "amount": "260.00"
+          },
+          {
+            "month": "2026-12",
+            "amount": "4260.00"
+          }
+        ],
+        "categories": [
+          {
+            "invoice_type": "打车行程单",
+            "amount": "260.00"
+          },
+          {
+            "invoice_type": "机票",
+            "amount": "2043.00"
+          },
+          {
+            "invoice_type": "火车票",
+            "amount": "1057.00"
+          },
+          {
+            "invoice_type": "酒店发票",
+            "amount": "900.00"
+          }
+        ]
+      },
+      "paid": {
+        "as_of": "2026-12-29T15:16:37+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "paid",
+        "page": 1,
+        "page_size": 10,
+        "total": 3,
+        "total_amount": "4260.00",
+        "items": [
+          {
+            "request_id": "REIM20261229-005",
+            "status": "paid",
+            "dept": "销售部",
+            "expense_group": "travel",
+            "amount": "2000.00",
+            "payment_time": "2026-12-29T15:16:31+08:00"
+          },
+          {
+            "request_id": "REIM20261229-002",
+            "status": "paid",
+            "dept": "销售部",
+            "expense_group": "travel",
+            "amount": "260.00",
+            "payment_time": "2026-12-29T15:14:31+08:00"
+          },
+          {
+            "request_id": "REIM20261130-004",
+            "status": "paid",
+            "dept": "研发部",
+            "expense_group": "travel",
+            "amount": "2000.00",
+            "payment_time": "2026-12-01T00:00:00+08:00"
+          }
+        ]
+      },
+      "pending": {
+        "as_of": "2026-12-29T15:16:40+08:00",
+        "scope": "全公司",
+        "month": "2026-12",
+        "dept": null,
+        "expense_group": null,
+        "metric": "approved",
+        "page": 1,
+        "page_size": 10,
+        "total": 0,
+        "total_amount": "0.00",
+        "items": []
+      },
+      "difference_cents": 0
+    }
+  ],
+  "samples": {
+    "previous": {
+      "request_id": "REIM20261130-003",
+      "created_at": "2026-11-30T22:00:00+08:00",
+      "payment_time": "2026-11-30T23:59:59+08:00",
+      "amount": "260.00",
+      "tickets": 1,
+      "records": 2
+    },
+    "cross_month": {
+      "request_id": "REIM20261130-004",
+      "created_at": "2026-11-30T22:00:00+08:00",
+      "payment_time": "2026-12-01T00:00:00+08:00",
+      "amount": "2000.00",
+      "tickets": 3,
+      "records": 3
+    }
+  },
+  "app_id": "ADV20261229-001",
+  "request_id": "REIM20261229-005",
+  "invoice_amounts": [
+    528.5,
+    1021.5,
+    450
+  ],
+  "rejected": [
+    [
+      260,
+      "duplicate_invoice"
+    ]
+  ],
+  "policy": "travel-demo-v1",
+  "elapsed_ms": 157027,
+  "end_utc": "2026-12-29T07:17:12.830Z",
+  "video": "cc3f6eb07ffb943df65212fa66ed302a.webm"
+}

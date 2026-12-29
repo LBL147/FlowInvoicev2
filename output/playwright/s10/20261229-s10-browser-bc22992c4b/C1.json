@@ -1,0 +1,47 @@
+{
+  "id": "C1",
+  "ms": 510,
+  "expected": [
+    "第 3 张",
+    "450.00",
+    "300.00",
+    "150.00",
+    "3.2",
+    "travel-demo-v1"
+  ],
+  "refs": [
+    "#3",
+    "差旅费:3.2 住宿费限额"
+  ],
+  "diff": [],
+  "calls": 1,
+  "model": "deepseek-v4-flash",
+  "reason": null,
+  "mode": "llm",
+  "actual": [
+    "#3",
+    "差旅费:3.2 住宿费限额"
+  ],
+  "facts": [
+    [
+      "difference",
+      "150.00"
+    ],
+    [
+      "observed",
+      "450.00"
+    ],
+    [
+      "limit",
+      "300.00"
+    ],
+    [
+      "policy_version",
+      "travel-demo-v1"
+    ]
+  ],
+  "returned": "deepseek-flash",
+  "input": 198,
+  "output": 26,
+  "tokens": 224
+}

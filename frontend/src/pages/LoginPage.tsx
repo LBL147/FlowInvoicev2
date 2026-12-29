@@ -1,7 +1,7 @@
 import { ArrowRightOutlined, LockOutlined, UserOutlined } from "@ant-design/icons";
 import { Alert, Button, Form, Input } from "antd";
 import { Brand } from "../components/Brand";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { login } from "../api/client";
 import type { SessionInfo } from "../api/types";
 
@@ -15,6 +15,11 @@ export function LoginPage({ expired, onLogin }: LoginProps) {
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  // 作用：等表单完成重绘并解除禁用后再聚焦，避免异步登录失败时焦点落回页面。
+  useEffect(() => {
+    if (error && !busy) form.focusField("password");
+  }, [busy, error, form]);
 
   async function submit({ username, password }: { username: string; password: string }) {
     setBusy(true);

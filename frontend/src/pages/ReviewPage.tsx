@@ -1,75 +1,31 @@
 // 审批中心（审核端）—— 按角色显示待办，查看详情 + 批准/退回/作废
 // 业务：按钮按服务端返回的本单动作渲染；越权按钮不出现
 import { useCallback, useState } from "react";
-import { Alert, App as AntApp, Button, Card, Input } from "antd";
-import { decide, getRequest, listRequests } from "../api/client";
-import type { RequestDetail } from "../api/types";
-import { RefreshButton, RequestModal, RequestTable } from "../components/RequestTable";
+import { Card } from "antd";
+import { listRequests } from "../api/client";
+import { ActionDialog } from "../components/ActionDialog";
+import { RefreshButton, RequestTable, Retry } from "../components/RequestTable";
 import { useRecords } from "../components/useRecords";
 import { useRole } from "../context/RoleContext";
 
 export function ReviewPage() {
   const { user } = useRole();
-  const { message } = AntApp.useApp();
-  const [current, setCurrent] = useState<RequestDetail | null>(null);
-  const [comment, setComment] = useState("");
-  const [acting, setActing] = useState(false);
+  const [id, setId] = useState("");
 
   // 业务：审批队列只请求当前步骤指派给本人的待办。
   const load = useCallback(() => listRequests(undefined, { approver_id: user.employee_id }), [user.employee_id]);
   const { data, error, loading, reload } = useRecords(load, true);
 
-  const openDetail = async (id: string) => {
-    try {
-      setCurrent(await getRequest(id));
-      setComment("");
-    } catch (e) {
-      message.error((e as Error).message);
-    }
-  };
-
-  const act = async (action: string) => {
-    if (!current) return;
-    setActing(true);
-    try {
-      const result = await decide(current.request_id, { action, comment });
-      if (result.current_step === "leader_decision") message.success("复核通过，已转总经理终审");
-      else message.success(action === "approve" ? "已批准，待模拟付款" : action === "return" ? "已退回" : "已作废");
-      setCurrent(null);
-      reload();
-    } catch (e) {
-      message.error((e as Error).message);
-    } finally {
-      setActing(false);
-    }
-  };
-
-  // 业务：同一账号可能有多种权限，操作还须匹配当前步骤与实际指派。
-  const actions = current?.allowed_actions ?? [];
-
   return (
     <div className="page-stack">
       <Card className="table-card" title="待我审批" extra={<RefreshButton onRefresh={reload} />}>
-        {error ? <Alert showIcon type="error" message={error} /> : (
+        {error ? <Retry error={error} reload={reload} /> : (
           <RequestTable items={data ?? []} loading={loading} emptyText="暂无待办"
-            showEmployee action="查看并处理" onView={openDetail} />
+            showEmployee action="查看并处理" onView={setId} />
         )}
       </Card>
-      <RequestModal detail={current} onClose={() => setCurrent(null)}>
-        {actions.includes("approve") && (
-          <div className="decision">
-            <label htmlFor="comment">审批意见（合规检查未通过时，批准须填写特批理由）</label>
-            <div>有效金额低于 2,000 元由直属上级审批，达到 2,000 元须总经理终审。</div>
-            <Input.TextArea id="comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)}
-              placeholder="填写审批意见或退回、作废原因" />
-            <div className="form-actions">
-              {actions.includes("return") && <Button danger loading={acting} onClick={() => act("return")}>退回</Button>}
-              {actions.includes("void") && <Button danger loading={acting} onClick={() => act("void")}>作废</Button>}
-              <Button type="primary" loading={acting} onClick={() => act("approve")}>批准</Button>
-            </div>
-          </div>
-        )}
-      </RequestModal>
+      {id && <ActionDialog key={id} id={id} queue={data ?? []}
+        reload={reload} close={() => setId("")} />}
     </div>
   );
 }

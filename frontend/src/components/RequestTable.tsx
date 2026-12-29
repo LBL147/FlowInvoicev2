@@ -1,9 +1,9 @@
 import { ReloadOutlined } from "@ant-design/icons";
-import { Button, Empty, Grid, Modal, Table } from "antd";
-import type { ReactNode } from "react";
+import { Alert, Button, Empty, Grid, Modal, Table } from "antd";
+import { useLayoutEffect, type ReactNode } from "react";
 import type { RequestDetail, RequestSummary } from "../api/types";
 import { Money } from "./Money";
-import { RequestDetailPanel } from "./RequestDetailPanel";
+import { RequestDetailPanel, RequestHeader } from "./RequestDetailPanel";
 import { StatusTag, StepText } from "./StatusTag";
 
 interface RequestTableProps {
@@ -34,7 +34,8 @@ export function RequestTable({ items, loading, emptyText, showEmployee, action, 
           render: (amount) => <Money value={amount} /> },
         { title: "状态", dataIndex: "status", align: "center", hidden: compact, render: (status) => <StatusTag status={status} /> },
         ...(showEmployee ? [{ title: "报销人工号", dataIndex: "employee_id", width: 120 }] : []),
-        { title: "提交时间", dataIndex: "created_at", render: (time: string) => time.replace("T", " ") },
+        { title: "提交时间", dataIndex: "created_at", width: compact ? 130 : undefined,
+          render: (time: string) => time.replace("T", " ") },
         { title: "当前步骤", dataIndex: "current_step", render: (step) => <StepText step={step} /> },
         { title: "操作", align: "right", width: 120, render: (_, row) => (
           <Button type="link" onClick={() => onView(row.request_id)}>{action}</Button>
@@ -42,6 +43,11 @@ export function RequestTable({ items, loading, emptyText, showEmployee, action, 
       ]}
     />
   );
+}
+
+/** 失败时保留服务端原因，只重试读取当前授权范围。 */
+export function Retry({ error, reload }: { error: string; reload: () => void }) {
+  return <Alert type="error" showIcon message={error} action={<Button onClick={reload}>重试</Button>} />;
 }
 
 /** 手动刷新与自动轮询复用本页的授权查询。 */
@@ -61,10 +67,28 @@ export function RequestModal({ detail, onClose, children }: {
   onClose: () => void;
   children?: ReactNode;
 }) {
+  // 作用：详情会随队列行直接卸载。优先回到原按钮，办结移出列表后回到刷新入口。
+  const open = !!detail;
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = document.activeElement;
+    // 作用：不依赖过渡动画结束事件，首帧即可用 Tab 浏览或按 Esc 关闭。
+    const frame = requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(".request-modal .ant-modal-close")?.focus({ preventScroll: true });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      requestAnimationFrame(() => {
+        if (document.activeElement !== document.body) return;
+        const fallback = document.querySelector<HTMLElement>(".refresh button, .dashboard-filters > button");
+        (trigger instanceof HTMLElement && trigger.offsetWidth && trigger !== document.body ? trigger : fallback)?.focus();
+      });
+    };
+  }, [open]);
   return (
-    <Modal title="报销单详情" open={!!detail} width={880} footer={children ?? null}
+    <Modal title={detail && <RequestHeader detail={detail} />} open={open} width={1080} centered footer={children ?? null}
       onCancel={onClose} className="request-modal" destroyOnHidden>
-      {detail && <RequestDetailPanel detail={detail} />}
+      {detail && <RequestDetailPanel detail={detail} inModal />}
     </Modal>
   );
 }

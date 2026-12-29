@@ -1,0 +1,607 @@
+{
+  "policy_version": "travel-demo-v1",
+  "employee_dept_snapshot": "销售部",
+  "allowed_actions": [],
+  "risk_report": {
+    "review_count": 2,
+    "notice_count": 0,
+    "items": [
+      {
+        "rule_id": "T01",
+        "scope": "ticket",
+        "action": "comment_required",
+        "basis": "明细第 1 行，按 1 晚行金额",
+        "clause_ref": "差旅费:3.2 住宿费限额",
+        "ticket_ref": "REIM20261229-003#3",
+        "upload_index": 3,
+        "observed": "450.00",
+        "limit": "300.00",
+        "difference": "150.00",
+        "suggestion": "请核对住宿明细，超标时填写特批或退回理由",
+        "line_index": 1,
+        "nights": 1,
+        "estimated": false,
+        "grade": null,
+        "app_id": null,
+        "reserved_amount": null,
+        "current_amount": null,
+        "face_amount": null,
+        "ratio": null,
+        "invoice_date": null,
+        "matches": null
+      },
+      {
+        "rule_id": "BUD01",
+        "scope": "request",
+        "action": "comment_required",
+        "basis": "申请原占用 0.00 元，本次入审 2000.00 元",
+        "clause_ref": "差旅演示补充条款:累计预算与特批",
+        "ticket_ref": null,
+        "upload_index": null,
+        "observed": "2000.00",
+        "limit": "1800.00",
+        "difference": "200.00",
+        "suggestion": "请核实累计超预算原因并填写特批或退回理由",
+        "line_index": null,
+        "nights": null,
+        "estimated": null,
+        "grade": null,
+        "app_id": "ADV20261229-001",
+        "reserved_amount": "0.00",
+        "current_amount": "2000.00",
+        "face_amount": null,
+        "ratio": null,
+        "invoice_date": null,
+        "matches": null
+      },
+      {
+        "rule_id": "T02",
+        "scope": "ticket",
+        "action": "passed",
+        "basis": "提交时职级为普通员工，按高铁席别顺序核对",
+        "clause_ref": "差旅费:3.1 城市间交通费标准",
+        "ticket_ref": "REIM20261229-003#1",
+        "upload_index": 1,
+        "observed": "二等座",
+        "limit": "二等座",
+        "difference": null,
+        "suggestion": "请核对职级与席别，超标时填写特批或退回理由",
+        "line_index": null,
+        "nights": null,
+        "estimated": null,
+        "grade": "普通员工",
+        "app_id": null,
+        "reserved_amount": null,
+        "current_amount": null,
+        "face_amount": null,
+        "ratio": null,
+        "invoice_date": null,
+        "matches": null
+      }
+    ],
+    "evidence_refs": [
+      "REIM20261229-003#1",
+      "REIM20261229-003#2",
+      "REIM20261229-003#3",
+      "REIM20261229-003#4"
+    ],
+    "policy": {
+      "scope": "差旅演示，所有城市、职级统一执行住宿上限，经理席别按普通员工档",
+      "difference": "正文按城市、职级分档并允许旺季调整，超支原则上自理。演示不分档、不上浮。",
+      "exception": "超住宿、席别或预算标准可退回，或逐级填写意见后整单特批，各项超额不叠加扣款。",
+      "clause_refs": {
+        "T01": "差旅费:3.2 住宿费限额",
+        "T02": "差旅费:3.1 城市间交通费标准",
+        "BUD01": "差旅演示补充条款:累计预算与特批",
+        "R01": "差旅演示补充条款:相似报销提示",
+        "R02": "差旅演示补充条款:申报差异提示",
+        "exception": "差旅演示补充条款:适用范围与超标处理"
+      },
+      "hotel_daily_limit": 300,
+      "rail_seat_classes": [
+        "二等座",
+        "一等座",
+        "商务座"
+      ],
+      "grade_max_rail_seat": {
+        "普通员工": "二等座",
+        "经理": "二等座",
+        "总监": "一等座",
+        "高管": "商务座"
+      },
+      "invoice_reimburse_deadline_days": 180,
+      "amount_diff_threshold": "0.05",
+      "similarity_threshold": "2000.00"
+    }
+  },
+  "request_id": "REIM20261229-003",
+  "status": "paid",
+  "current_step": "done",
+  "business_type": "travel",
+  "parent_request_id": null,
+  "original_key": null,
+  "summary": "本单共 3 张票据入审，票面合计 ¥2,000.00\n事前申请：ADV20261229-001\n1. 火车票 ¥528.50（20261229-s13-browser-49b26a2676-A）\n   合规「发票日期在出差申请区间内」：通过（2026-12-29）\n   合规「高铁席别不超本人职级标准」：通过（二等座 / 职级「普通员工」可报至 二等座）\n2. 机票 ¥1,021.50（20261229-s13-browser-49b26a2676-B）\n   合规「发票日期在出差申请区间内」：通过（2026-12-29）\n3. 酒店发票 ¥450.00（20261229-s13-browser-49b26a2676-C）\n   合规「发票日期在出差申请区间内」：通过（2026-12-29）\n   合规「住宿单价不超标准」：不通过（单日最高 ¥450.00 / 上限 ¥300.00（明细第 1 行，按 1 晚行金额））\n被拒 1 张（未入审）：20261229-s13-browser-49b26a2676-D(duplicate_invoice)\n合规「报销金额未超事前申请预估金额」：不通过（合计 ¥2000.00 / 已占用 ¥0.00 / 预估 ¥1800.00）\n政策依据 [差旅费:3.1 城市间交通费标准]：- 按职务级别乘坐对应等级交通工具：高管可乘坐高铁商务座、飞机头等舱；总监可乘坐高铁一等座、飞机经济舱；普通员工乘坐高铁二等座、飞机经济舱。\n政策依据 [差旅费:3.5 报销管理]：- 差旅费凭据据实报销：交通费按乘坐等级凭据报销，订票费、经批准发生的退票改签费、交通意外保险费凭据报销。",
+  "invoice_data": {
+    "invoice_no": "20261229-s13-browser-49b26a2676-A",
+    "invoice_type": "火车票",
+    "date": "2026-12-29",
+    "amount": 528.5,
+    "title": "北京南-上海虹桥",
+    "tax_amount": null,
+    "tax_rate": null,
+    "buyer_name": null,
+    "buyer_tax_no": null,
+    "seller_name": null,
+    "seller_tax_no": null,
+    "check_code": null,
+    "remark": null,
+    "issuer": null,
+    "train_no": "G123",
+    "departure_station": "北京南",
+    "arrival_station": "上海虹桥",
+    "seat_class": "二等座",
+    "seat_no": null,
+    "passenger_name": "张三",
+    "line_items": [],
+    "has_signature": false,
+    "method": "regex",
+    "source": "text",
+    "risk_flags": []
+  },
+  "tickets": [
+    {
+      "invoice_input": {
+        "employee_id": "1001",
+        "direction": "travel",
+        "purpose": "上海客户拜访往返及住宿",
+        "declared_amount": 0,
+        "payment_method": "personal",
+        "mode": "advance",
+        "app_id": "ADV20261229-001",
+        "file_name": "A-去程火车票.txt"
+      },
+      "invoice_data": {
+        "invoice_no": "20261229-s13-browser-49b26a2676-A",
+        "invoice_type": "火车票",
+        "date": "2026-12-29",
+        "amount": 528.5,
+        "title": "北京南-上海虹桥",
+        "tax_amount": null,
+        "tax_rate": null,
+        "buyer_name": null,
+        "buyer_tax_no": null,
+        "seller_name": null,
+        "seller_tax_no": null,
+        "check_code": null,
+        "remark": null,
+        "issuer": null,
+        "train_no": "G123",
+        "departure_station": "北京南",
+        "arrival_station": "上海虹桥",
+        "seat_class": "二等座",
+        "seat_no": null,
+        "passenger_name": "张三",
+        "line_items": [],
+        "has_signature": false,
+        "method": "regex",
+        "source": "text",
+        "risk_flags": []
+      },
+      "verification": {
+        "verified": true,
+        "duplicate": false,
+        "note": "票面信息一致（真伪通过；查重走发票池）"
+      },
+      "source": "text",
+      "method": "regex",
+      "field_sources": {
+        "invoice_no": "regex",
+        "date": "regex",
+        "amount": "regex",
+        "title": "regex",
+        "seat_class": "regex",
+        "invoice_type": "classification"
+      },
+      "amount_check": null,
+      "compliance_checks": [
+        {
+          "item": "发票日期在出差申请区间内",
+          "passed": true,
+          "detail": "2026-12-29",
+          "ticket_ref": "REIM20261229-003#1",
+          "upload_index": 1
+        },
+        {
+          "rule_id": "T02",
+          "observed": "二等座",
+          "limit": "二等座",
+          "grade": "普通员工",
+          "basis": "提交时职级为普通员工，按高铁席别顺序核对",
+          "suggestion": "请核对职级与席别，超标时填写特批或退回理由",
+          "item": "高铁席别不超本人职级标准",
+          "passed": true,
+          "detail": "二等座 / 职级「普通员工」可报至 二等座",
+          "ticket_ref": "REIM20261229-003#1",
+          "upload_index": 1
+        }
+      ],
+      "upload_index": 1,
+      "ticket_ref": "REIM20261229-003#1",
+      "file_name": "A-去程火车票.txt",
+      "mock_verification": "passed",
+      "active_invoice_check": "unique"
+    },
+    {
+      "invoice_input": {
+        "employee_id": "1001",
+        "direction": "travel",
+        "purpose": "上海客户拜访往返及住宿",
+        "declared_amount": 0,
+        "payment_method": "personal",
+        "mode": "advance",
+        "app_id": "ADV20261229-001",
+        "file_name": "B-返程机票.txt"
+      },
+      "invoice_data": {
+        "invoice_no": "20261229-s13-browser-49b26a2676-B",
+        "invoice_type": "机票",
+        "date": "2026-12-29",
+        "amount": 1021.5,
+        "title": "上海虹桥-北京首都 经济舱",
+        "tax_amount": null,
+        "tax_rate": null,
+        "buyer_name": null,
+        "buyer_tax_no": null,
+        "seller_name": null,
+        "seller_tax_no": null,
+        "check_code": null,
+        "remark": null,
+        "issuer": null,
+        "train_no": null,
+        "departure_station": null,
+        "arrival_station": null,
+        "seat_class": null,
+        "seat_no": null,
+        "passenger_name": null,
+        "line_items": [],
+        "has_signature": false,
+        "method": "regex",
+        "source": "text",
+        "risk_flags": []
+      },
+      "verification": {
+        "verified": true,
+        "duplicate": false,
+        "note": "票面信息一致（真伪通过；查重走发票池）"
+      },
+      "source": "text",
+      "method": "regex",
+      "field_sources": {
+        "invoice_no": "regex",
+        "date": "regex",
+        "amount": "regex",
+        "title": "regex",
+        "invoice_type": "classification"
+      },
+      "amount_check": null,
+      "compliance_checks": [
+        {
+          "item": "发票日期在出差申请区间内",
+          "passed": true,
+          "detail": "2026-12-29",
+          "ticket_ref": "REIM20261229-003#2",
+          "upload_index": 2
+        }
+      ],
+      "upload_index": 2,
+      "ticket_ref": "REIM20261229-003#2",
+      "file_name": "B-返程机票.txt",
+      "mock_verification": "passed",
+      "active_invoice_check": "unique"
+    },
+    {
+      "invoice_input": {
+        "employee_id": "1001",
+        "direction": "travel",
+        "purpose": "上海客户拜访往返及住宿",
+        "declared_amount": 0,
+        "payment_method": "personal",
+        "mode": "advance",
+        "app_id": "ADV20261229-001",
+        "file_name": "C-住宿数电票.xml"
+      },
+      "invoice_data": {
+        "invoice_no": "20261229-s13-browser-49b26a2676-C",
+        "invoice_type": "酒店发票",
+        "date": "2026-12-29",
+        "amount": 450,
+        "title": "住宿服务费",
+        "buyer_name": "我司科技有限公司",
+        "buyer_tax_no": null,
+        "seller_name": "上海某某酒店管理有限公司",
+        "seller_tax_no": null,
+        "tax_rate": null,
+        "check_code": null,
+        "remark": null,
+        "issuer": null,
+        "train_no": null,
+        "departure_station": null,
+        "arrival_station": null,
+        "seat_class": null,
+        "seat_no": null,
+        "passenger_name": null,
+        "identity_no": null,
+        "issue_date": null,
+        "e_ticket_no": null,
+        "tax_amount": null,
+        "has_signature": false,
+        "line_items": [
+          {
+            "name": "住宿服务费",
+            "spec": null,
+            "unit": null,
+            "quantity": 1,
+            "unit_price": 450,
+            "amount": 450,
+            "tax_rate": null,
+            "tax_amount": null
+          }
+        ],
+        "source": "xml",
+        "method": "xml",
+        "risk_flags": []
+      },
+      "verification": {
+        "verified": true,
+        "duplicate": false,
+        "note": "票面信息一致（真伪通过；查重走发票池）"
+      },
+      "source": "xml",
+      "method": "xml",
+      "field_sources": {
+        "invoice_no": "xml",
+        "date": "xml",
+        "amount": "xml",
+        "title": "xml",
+        "buyer_name": "xml",
+        "seller_name": "xml",
+        "line_items": "xml",
+        "invoice_type": "classification"
+      },
+      "amount_check": null,
+      "compliance_checks": [
+        {
+          "item": "发票日期在出差申请区间内",
+          "passed": true,
+          "detail": "2026-12-29",
+          "ticket_ref": "REIM20261229-003#3",
+          "upload_index": 3
+        },
+        {
+          "line_index": 1,
+          "nights": 1,
+          "estimated": false,
+          "rule_id": "T01",
+          "observed": "450.00",
+          "limit": "300.00",
+          "difference": "150.00",
+          "basis": "明细第 1 行，按 1 晚行金额",
+          "suggestion": "请核对住宿明细，超标时填写特批或退回理由",
+          "item": "住宿单价不超标准",
+          "passed": false,
+          "detail": "单日最高 ¥450.00 / 上限 ¥300.00（明细第 1 行，按 1 晚行金额）",
+          "ticket_ref": "REIM20261229-003#3",
+          "upload_index": 3
+        }
+      ],
+      "upload_index": 3,
+      "ticket_ref": "REIM20261229-003#3",
+      "file_name": "C-住宿数电票.xml",
+      "mock_verification": "passed",
+      "active_invoice_check": "unique"
+    }
+  ],
+  "rejected": [
+    {
+      "invoice_input": {
+        "employee_id": "1001",
+        "direction": "travel",
+        "purpose": "上海客户拜访往返及住宿",
+        "declared_amount": 0,
+        "payment_method": "personal",
+        "mode": "advance",
+        "app_id": "ADV20261229-001",
+        "file_name": "D-历史重复票.txt"
+      },
+      "source": "text",
+      "method": "regex",
+      "field_sources": {
+        "invoice_no": "regex",
+        "date": "regex",
+        "amount": "regex",
+        "title": "regex",
+        "invoice_type": "classification"
+      },
+      "rule_id": "H01",
+      "field": "invoice_no",
+      "date": "2026-12-29",
+      "invoice_no": "20261229-s13-browser-49b26a2676-D",
+      "invoice_type": "打车行程单",
+      "amount": 260,
+      "category": "duplicate_invoice",
+      "message": "该发票已报销或正在报销流程中，请勿重复提交",
+      "suggestion": "请核对票号；若确属本人待报销单据请走人工复核",
+      "upload_index": 4,
+      "ticket_ref": "REIM20261229-003#4",
+      "file_name": "D-历史重复票.txt",
+      "mock_verification": "passed",
+      "active_invoice_check": "duplicate"
+    }
+  ],
+  "total_amount": 2000,
+  "verification": {
+    "verified": true,
+    "duplicate": false,
+    "note": "票面信息一致（真伪通过；查重走发票池）"
+  },
+  "advance_application": {
+    "app_id": "ADV20261229-001",
+    "employee_id": "1001",
+    "direction": "travel",
+    "start_date": "2026-12-29",
+    "end_date": "2027-01-02",
+    "valid_until": "2027-02-01",
+    "estimated_amount": 1800,
+    "purpose": "上海客户拜访（20261229-s13-browser-49b26a2676）",
+    "status": "active",
+    "created_at": "2026-12-29",
+    "reserved_amount": 0
+  },
+  "compliance_checks": [
+    {
+      "item": "发票日期在出差申请区间内",
+      "passed": true,
+      "detail": "2026-12-29",
+      "ticket_ref": "REIM20261229-003#1",
+      "upload_index": 1
+    },
+    {
+      "rule_id": "T02",
+      "observed": "二等座",
+      "limit": "二等座",
+      "grade": "普通员工",
+      "basis": "提交时职级为普通员工，按高铁席别顺序核对",
+      "suggestion": "请核对职级与席别，超标时填写特批或退回理由",
+      "item": "高铁席别不超本人职级标准",
+      "passed": true,
+      "detail": "二等座 / 职级「普通员工」可报至 二等座",
+      "ticket_ref": "REIM20261229-003#1",
+      "upload_index": 1
+    },
+    {
+      "item": "发票日期在出差申请区间内",
+      "passed": true,
+      "detail": "2026-12-29",
+      "ticket_ref": "REIM20261229-003#2",
+      "upload_index": 2
+    },
+    {
+      "item": "发票日期在出差申请区间内",
+      "passed": true,
+      "detail": "2026-12-29",
+      "ticket_ref": "REIM20261229-003#3",
+      "upload_index": 3
+    },
+    {
+      "line_index": 1,
+      "nights": 1,
+      "estimated": false,
+      "rule_id": "T01",
+      "observed": "450.00",
+      "limit": "300.00",
+      "difference": "150.00",
+      "basis": "明细第 1 行，按 1 晚行金额",
+      "suggestion": "请核对住宿明细，超标时填写特批或退回理由",
+      "item": "住宿单价不超标准",
+      "passed": false,
+      "detail": "单日最高 ¥450.00 / 上限 ¥300.00（明细第 1 行，按 1 晚行金额）",
+      "ticket_ref": "REIM20261229-003#3",
+      "upload_index": 3
+    },
+    {
+      "rule_id": "BUD01",
+      "app_id": "ADV20261229-001",
+      "reserved_amount": "0.00",
+      "current_amount": "2000.00",
+      "observed": "2000.00",
+      "limit": "1800.00",
+      "difference": "200.00",
+      "basis": "申请原占用 0.00 元，本次入审 2000.00 元",
+      "suggestion": "请核实累计超预算原因并填写特批或退回理由",
+      "item": "报销金额未超事前申请预估金额",
+      "passed": false,
+      "detail": "合计 ¥2000.00 / 已占用 ¥0.00 / 预估 ¥1800.00"
+    }
+  ],
+  "policy_basis": [
+    {
+      "clause_id": "差旅费:3.1 城市间交通费标准",
+      "source": "差旅费",
+      "text": "3.1 城市间交通费标准\n- 按职务级别乘坐对应等级交通工具：高管可乘坐高铁商务座、飞机头等舱；总监可乘坐高铁一等座、飞机经济舱；普通员工乘坐高铁二等座、飞机经济舱。\n- 未按规定等级乘坐交通工具的，超支部分由个人自理，公司不予报销。\n- 民航发展基金、燃油附加费可凭据报销；每人次可购买交通意外保险一份。\n- 出差交通应优先通过公司集采平台预订，原则上禁止个人自行购买后报销。",
+      "score": 9.648
+    },
+    {
+      "clause_id": "差旅费:3.5 报销管理",
+      "source": "差旅费",
+      "text": "3.5 报销管理\n- 差旅费凭据据实报销：交通费按乘坐等级凭据报销，订票费、经批准发生的退票改签费、交通意外保险费凭据报销。\n- 差旅费须分次、按出差地点分开填列，出差返回后 5-10 个工作日内办理报销。\n- 未按规定开支差旅费的，超支部分由个人自理。",
+      "score": 4.773
+    },
+    {
+      "clause_id": "差旅费:3.2 住宿费限额",
+      "source": "差旅费",
+      "text": "3.2 住宿费限额\n- 按出差目的地城市级别和职级设置每日限额：一线城市（北上广深）高管不超过 700 元/晚、经理不超过 400 元/晚、普通员工不超过 300 元/晚；二线及以下城市相应下调。\n- 住宿须选择安全、经济、便捷的宾馆；住宿费在限额内凭发票据实报销，超出部分自行承担。\n- 对住宿价格季节性变化明显的城市，旺季限额可上浮，按公司另行规定执行。",
+      "score": 3.539
+    }
+  ],
+  "approval_chain": [
+    {
+      "role": "直属上级",
+      "id": "2001",
+      "name": "李四",
+      "dept": "销售部",
+      "email": ""
+    },
+    {
+      "role": "总经理",
+      "id": "4001",
+      "name": "孙七",
+      "dept": "总经办",
+      "email": ""
+    }
+  ],
+  "return_reason": null,
+  "approval_records": [
+    {
+      "role": "直属上级",
+      "decision": "approve",
+      "actor": "2001",
+      "comment": "住宿超标 150 元，预算超额 200 元，已核实出差需要，同意特批",
+      "time": "2026-12-29T14:57:04"
+    },
+    {
+      "role": "总经理",
+      "decision": "approve",
+      "actor": "4001",
+      "comment": "核对两项超额，批准整单 2,000 元",
+      "time": "2026-12-29T14:57:05"
+    },
+    {
+      "role": "财务出纳",
+      "decision": "pay",
+      "actor": "3001",
+      "comment": "",
+      "time": "2026-12-29T14:57:07+08:00"
+    }
+  ],
+  "decision": {
+    "action": "approve",
+    "comment": "核对两项超额，批准整单 2,000 元",
+    "actor": "4001"
+  },
+  "payment": {
+    "actor": "3001",
+    "comment": "",
+    "time": "2026-12-29T14:57:07+08:00"
+  },
+  "paused": false,
+  "messages": [
+    {
+      "id": 8,
+      "request_id": "REIM20261229-003",
+      "to_role": "财务",
+      "content": "报销单 REIM20261229-003 已批准，待付款\n金额 ¥2,000.00，支付方式 personal，请按财务流程处理。",
+      "created_at": "2026-12-29T14:57:05"
+    }
+  ],
+  "emails": []
+}

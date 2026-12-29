@@ -1,6 +1,6 @@
 import type { AdvanceApplication } from "../api/types";
 
-const YUAN = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const YUAN = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** 业务：优先读接口余额。旧申请没有余额字段时才按原有预算减占用。 */
 export function remainingAmount(application: AdvanceApplication) {

@@ -45,15 +45,20 @@ def can_read_finance(user: Principal, state: dict) -> bool:
     return "requests.finance" in user.permissions and state.get("process_status") in {"approved", "paid"}
 
 
-def can_read_request(user: Principal, state: dict) -> bool:
-    """列表、原单、关联单和后续助手共用的单据范围，多个角色取并集。"""
+def has_valid_advance_link(state: dict) -> bool:
+    """汇总和原单都排除申请人与费用组错挂的历史单。"""
     # 业务：历史错挂的申请号和预算可能已写入摘要、检查项和通知，整单隔离，不能继续批准占用。
     advance = state.get("advance_application")
     meta = state.get("invoice_input") or {}
-    if advance and (
-        advance.get("employee_id") != meta.get("employee_id")
-        or advance.get("direction") != (state.get("business_type") or meta.get("direction"))
-    ):
+    return not advance or (
+        advance.get("employee_id") == meta.get("employee_id")
+        and advance.get("direction") == (state.get("business_type") or meta.get("direction"))
+    )
+
+
+def can_read_request(user: Principal, state: dict) -> bool:
+    """列表、原单、关联单和助手共用的单据范围，多个角色取并集。"""
+    if not has_valid_advance_link(state):
         return False
     if owns_request(user, state) or can_read_finance(user, state):
         return True

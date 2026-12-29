@@ -1,0 +1,16 @@
+{
+  "id": "N2",
+  "ms": 396,
+  "expected": [
+    "仅支持"
+  ],
+  "refs": [],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [],
+  "facts": [],
+  "returned": null
+}

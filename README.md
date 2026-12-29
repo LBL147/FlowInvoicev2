@@ -1,3 +1,47 @@
+# FlowInvoice 差旅报销二开版
+
+**S14 离线展示候选 10427424ac**　从 [交付与故障切换](docs/S14交付说明.md) 开始。[两轮记录与录屏](docs/S14彩排记录.md) · [七页答辩稿](docs/FlowInvoice-S14.pptx) · [20 项验收](docs/二开验收记录.md) · [OpenAPI](docs/S14-openapi.json)
+
+四张模拟票合计 2,260 元，剔除历史重复票后入审 2,000 元。两级批准后占用预算，出纳只确认模拟付款。演示不处理真实票据，不连接银行、税务或外部模型。
+
+## Windows 离线启动
+
+在全新解压目录操作。使用已准备的 Python 3.12 虚拟环境和 Node 24。若另备完整 wheel 仓及 npm 缓存，只在无已有依赖的新目录执行以下安装。包内不带依赖、缓存和凭据。
+
+```powershell
+. ./scripts/offline.ps1
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --no-index --find-links D:\wheels -r requirements.txt
+npm.cmd --prefix frontend ci --offline --no-audit --no-fund
+```
+
+终端 A 从根目录启动。仅在本机隐藏提示下输入本批临时口令，至少 12 字符。六个模拟工号共用，勿使用真实密码。默认 data、logs、.env、demo 及所有旧批均保留，禁止直接启动默认服务。
+
+```powershell
+. ./scripts/offline.ps1
+$py = ".\.venv\Scripts\python.exe"
+$name = "s14-live-" + [guid]::NewGuid().ToString("N").Substring(0,10)
+$batch = (Get-Date -Format yyyyMMdd) + "-" + $name
+& $py -m scripts.seed_demo --batch $name --with-accounts --with-dashboard
+if ($LASTEXITCODE -ne 0) { throw "建批失败，保留现场" }
+Get-Content ".flowinvoice/batches/$batch/manifest.json" -Encoding utf8
+& $py -m scripts.seed_demo --serve $batch --port 8000
+```
+
+终端 B 在同一根目录预览包内已验构建。本地工作区也使用该路径。先确认两端口空闲。
+
+```powershell
+. ./scripts/offline.ps1
+node frontend/node_modules/vite/bin/vite.js preview frontend --outDir ../.flowinvoice/build-s14-10427424ac --host 127.0.0.1 --port 5173 --strictPort
+```
+
+打开 [本机页面](http://127.0.0.1:5173)。1001 手选本批 1,800 元申请，按序上传该批 tickets 内 A～D。每次先退出再登录，2001 复核，4001 终审，3001 确认模拟付款。回到 1001 查时间线。重演时退出并停服，重新执行终端 A 整段，核对新批后刷新页面。已有批次和构建均不覆盖。
+
+上游文档保留作设计对照。其默认启动、模拟切人、测试数量与联网配置不适用于本次交付。
+
+<details>
+<summary>上游 README 原文</summary>
+
 # FlowInvoice · 发票报销智能 Agent 系统
 
 > **用 LangChain + LangGraph 多 Agent 编排，把企业发票报销的「识别 → 验真 → 归类 → 合规 → 审批链 → 审核总结 → 通知触达」全流程自动化。**
@@ -319,3 +363,5 @@ npm run dev      # 启动开发服务器
 ## 📄 License
 
 MIT
+
+</details>

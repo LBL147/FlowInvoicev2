@@ -11,6 +11,7 @@ from app.core.config import ASYNC_ENABLED
 from app.core.logging import get_logger, log_error, log_info, log_warning, set_log_context
 from app.core.status import SubmissionStatus
 from app.shared.access import Principal, allowed_actions, can_read_original, can_read_request
+from app.shared.analytics import BUSINESS_TZ
 
 logger = get_logger("api.service")
 
@@ -313,7 +314,7 @@ def pay(container: Container, request_id: str, comment: str, user: Principal) ->
     actor = user.employee_id
     with _lock:
         state = _authorize(container, request_id, user, "pay", comment)
-        now = datetime.now().isoformat(timespec="seconds")
+        now = datetime.now(BUSINESS_TZ).isoformat(timespec="seconds")
         records = list(state.get("approval_records", []))
         record = {
             "role": "财务出纳",
@@ -413,6 +414,16 @@ def _view_tickets(tickets: list | None, hidden: set[str]) -> list | None:
             item["invoice_input"] = {k: v for k, v in item["invoice_input"].items() if k not in hidden}
         result.append(item)
     return result
+
+
+def visible_detail(container: Container, request_id: str, user: Principal) -> dict:
+    """详情与助手共用实时授权和逐单关联裁剪，隐藏无权单的存在性。"""
+    state = container.access.get_visible_request(
+        user, request_id, resolve=lambda row: _live_state(container, request_id, row),
+    )
+    if state is None:
+        raise HTTPException(status_code=404, detail="报销单不存在")
+    return request_view(container, state, user)
 
 
 def request_view(container: Container, state: dict, user: Principal) -> dict:

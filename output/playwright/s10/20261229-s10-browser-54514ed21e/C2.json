@@ -1,0 +1,38 @@
+{
+  "id": "C2",
+  "ms": 406,
+  "expected": [
+    "第 1 张",
+    "二等座",
+    "符合",
+    "3.1"
+  ],
+  "refs": [
+    "#1",
+    "差旅费:3.1 城市间交通费标准"
+  ],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [
+    "#1",
+    "差旅费:3.1 城市间交通费标准"
+  ],
+  "facts": [
+    [
+      "observed",
+      "二等座"
+    ],
+    [
+      "limit",
+      "二等座"
+    ],
+    [
+      "policy_version",
+      "travel-demo-v1"
+    ]
+  ],
+  "returned": null
+}

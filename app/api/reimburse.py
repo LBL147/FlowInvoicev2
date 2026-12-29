@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, Response
 from app.api.auth import CurrentUser, check_business_session, require_permission
 from app.api.schemas import DecideRequest, PayRequest, RequestDetail, RequestSummary, SubmissionStatus
 from app.api.service import (
-    _live_state, _submission_status, decide, pay, request_view, retry_submission, start_reimbursement,
+    _live_state, _submission_status, decide, pay, request_view, retry_submission, start_reimbursement, visible_detail,
 )
 from app.container import Container
 from app.core.config import ASYNC_ENABLED
@@ -313,13 +313,7 @@ def pay_request(
 )
 def get_request_detail(request: Request, request_id: str, user: CurrentUser):
     """按登录身份投影单据及其可见留痕。"""
-    container = _container(request)
-    state = container.access.get_visible_request(
-        user, request_id, resolve=lambda row: _live_state(container, request_id, row),
-    )
-    if state is None:
-        raise HTTPException(status_code=404, detail="报销单不存在")
-    return request_view(container, state, user)
+    return visible_detail(_container(request), request_id, user)
 
 
 def _allowed_original_keys(state: dict) -> set[str]:

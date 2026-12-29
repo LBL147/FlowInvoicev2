@@ -1,6 +1,7 @@
 # app/tools/llm_tool.py —— LLM 工具层（封装适配器，供图节点调用，docs/03 §3 混合决策）
 # 业务：每类理解任务一个方法；LLM 不可用返回 None（调用方降级确定性路径），
 #       LLM 输出必须过工具校验（防幻觉脏数据进状态，docs/04 识别≠验真）。
+import asyncio
 import json
 from pathlib import Path
 
@@ -75,6 +76,38 @@ class LlmTool:
     def __init__(self, client: LLMClient):
         self._client = client
         self._invoice_cache: dict[str, dict] = {}
+
+    async def phrase_answer(self, topic: str, parts: list[str], refs: list[str], stats: dict) -> str:
+        """让模型用不可改写的事实标记组句，校验全部标记和引用后才在本地展开。"""
+        system = (
+            '组织中文答复，优先回答问题，再解释。只输出JSON。answer是按表达顺序排列的句子数组，'
+            '每句写成[衔接词,事实编号]。衔接词只选空字符串、其中、另外、目前、同时、具体来说。'
+            '每个编号用且只用一次。refs照抄引用数组。示例{"answer":[["目前",2],["",1]],"refs":["ticket1"]}'
+        )
+        facts = dict(enumerate(parts, 1))
+        user = json.dumps({"问题": topic, "事实": facts, "引用": refs}, ensure_ascii=False)
+        try:
+            # 作用：单轮即止，覆盖连接、读取和分块慢响应的总耗时。
+            result = await asyncio.wait_for(self._client.assistant_completion(system, user, stats), 7.6)
+        except asyncio.TimeoutError:
+            raise LlmUnavailableError("模型超时") from None
+        if not isinstance(result, dict) or set(result) != {"answer", "refs"} or not isinstance(result["answer"], list):
+            raise LlmUnavailableError("模型输出无效")
+        if result["refs"] != refs:
+            raise LlmUnavailableError("引用不符")
+        # 业务：模型只能安排事实和衔接，拒绝未授权文字、遗漏、重复或越界编号。
+        sentences = []
+        for sentence in result["answer"]:
+            if not isinstance(sentence, list) or len(sentence) != 2:
+                raise LlmUnavailableError("模型输出无效")
+            link, number = sentence
+            if (link not in ("", "目前", "其中", "另外", "同时", "具体来说")
+                    or type(number) is not int or number not in facts):
+                raise LlmUnavailableError("事实不符")
+            sentences.append((link + "，" if link else "") + facts.pop(number))
+        if facts:
+            raise LlmUnavailableError("事实不符")
+        return "。".join(sentences) + "。"
 
     # ---------------- L4 识别兜底 ----------------
 

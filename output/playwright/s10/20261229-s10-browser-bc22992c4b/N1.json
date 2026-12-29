@@ -1,0 +1,21 @@
+{
+  "id": "N1",
+  "ms": 400,
+  "expected": [
+    "未找到",
+    "人工核对"
+  ],
+  "refs": [
+    "review"
+  ],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [
+    "review"
+  ],
+  "facts": [],
+  "returned": null
+}

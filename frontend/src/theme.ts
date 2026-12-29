@@ -8,6 +8,7 @@ export const theme: ThemeConfig = {
   cssVar: { key: "flow" },
   token: {
     colorPrimary: TEAL,
+    colorPrimaryHover: "#128c80",
     colorPrimaryBg: "#e2f6f1",
     colorLink: TEAL,
     colorLinkHover: "#00594f",
@@ -22,7 +23,7 @@ export const theme: ThemeConfig = {
     colorText: "#192f42",
     colorTextHeading: NAVY,
     colorTextSecondary: "#53687b",
-    colorTextPlaceholder: "#718096",
+    colorTextPlaceholder: "#61758a",
     colorBorder: "#cbd7df",
     colorBorderSecondary: "#dfe7ec",
     colorBgLayout: "#f3f6f9",

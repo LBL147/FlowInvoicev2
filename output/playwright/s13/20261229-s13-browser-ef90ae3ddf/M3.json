@@ -1,0 +1,42 @@
+{
+  "id": "M3",
+  "ms": 413,
+  "expected": [
+    "528.50",
+    "1021.50",
+    "450.00",
+    "2000.00"
+  ],
+  "refs": [
+    "#1",
+    "#2",
+    "#3",
+    "#4"
+  ],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [
+    "#1",
+    "#2",
+    "#3",
+    "#4"
+  ],
+  "facts": [
+    [
+      "accepted_total",
+      "2000.00"
+    ],
+    [
+      "rejected_amount",
+      "260.00"
+    ],
+    [
+      "uploaded_total",
+      "2260.00"
+    ]
+  ],
+  "returned": null
+}

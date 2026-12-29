@@ -1,0 +1,28 @@
+{
+  "id": "P3",
+  "ms": 799,
+  "expected": [
+    "已记录模拟付款"
+  ],
+  "refs": [
+    "timeline"
+  ],
+  "diff": [],
+  "calls": 1,
+  "model": "deepseek-v4-flash",
+  "reason": null,
+  "mode": "llm",
+  "actual": [
+    "timeline"
+  ],
+  "facts": [
+    [
+      "stage",
+      "已记录模拟付款"
+    ]
+  ],
+  "returned": "deepseek-flash",
+  "input": 156,
+  "output": 22,
+  "tokens": 178
+}

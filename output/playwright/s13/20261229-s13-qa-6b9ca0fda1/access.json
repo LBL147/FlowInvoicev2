@@ -1,0 +1,14 @@
+{
+  "batch": "20261229-qa-api-28e5ec5b8c",
+  "request_id": "REIM20261229-006",
+  "actor": "1002",
+  "statuses": {
+    "detail": 404,
+    "original": 404,
+    "task": 404,
+    "retry": 404,
+    "assistant": 404,
+    "overview": 403,
+    "details": 403
+  }
+}

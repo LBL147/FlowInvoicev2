@@ -15,6 +15,58 @@ export interface SessionInfo {
 /** 流程状态 */
 export type ProcessStatus = "in_review" | "returned" | "approved" | "paid" | "voided";
 
+/** 看板月份仅约束已付，金额均为两位小数字符串。 */
+export interface DashboardFilters {
+  month?: string;
+  dept?: string;
+  expense_group?: string;
+}
+
+export interface DashboardMetrics {
+  in_review: string;
+  approved: string;
+  paid: string;
+  needs_comment: number;
+}
+
+export type DashboardMetric = keyof DashboardMetrics;
+export interface DashboardQuery extends DashboardFilters {
+  metric: DashboardMetric;
+  page?: number;
+  page_size?: number;
+}
+
+interface DashboardScope {
+  as_of: string;
+  scope: string;
+  month: string;
+  dept: string | null;
+  expense_group: string | null;
+}
+
+export interface DashboardOverview extends DashboardScope {
+  drilldown_metrics: DashboardMetric[];
+  metrics: DashboardMetrics;
+  trend: { month: string; amount: string }[];
+  categories: { invoice_type: string; amount: string }[];
+}
+
+export interface DashboardDetails extends DashboardScope {
+  metric: DashboardMetric;
+  page: number;
+  page_size: number;
+  total: number;
+  total_amount: string;
+  items: {
+    request_id: string;
+    status: ProcessStatus;
+    dept: string;
+    expense_group: string;
+    amount: string;
+    payment_time: string | null;
+  }[];
+}
+
 /** 异步提交任务状态（#53：202 受理后前端轮询用；与后端 schemas.SubmissionStatus 对应） */
 export interface SubmissionStatus {
   request_id: string;
@@ -81,6 +133,14 @@ export interface InvoiceData {
   amount: number;
   title: string;
   risk_flags?: string[];
+  seller_name?: string | null;
+  seat_class?: string | null;
+  line_items?: {
+    name: string;
+    quantity: number | string | null;
+    unit_price: number | string | null;
+    amount: number | string | null;
+  }[];
 }
 
 /** 证据只定位本单内的上传票，不是原件访问凭据。 */
@@ -253,4 +313,13 @@ export interface RequestSummary extends RequestAccessFields {
   employee_id: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface AssistantReply {
+  answer: string;
+  mode: "rules" | "llm";
+  facts: { field: string; label: string; value: string }[];
+  citations: { kind: "ticket" | "clause" | "detail"; ref: string; label: string; excerpt?: string }[];
+  as_of: string;
+  fallback_reason?: string;
 }

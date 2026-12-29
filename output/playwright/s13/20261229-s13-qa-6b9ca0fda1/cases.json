@@ -1,0 +1,468 @@
+{
+  "batch": "20261229-qa-api-28e5ec5b8c",
+  "cases": [
+    {
+      "request_id": "REIM20261229-005",
+      "status": "paid",
+      "amount": "528.5",
+      "app_id": "ADV20261229-004",
+      "chain": [
+        "2003"
+      ],
+      "actions": [
+        [
+          "2003",
+          "approve"
+        ],
+        [
+          "3001",
+          "pay"
+        ]
+      ],
+      "reservations": [
+        [
+          528.5
+        ]
+      ],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "observed": "528.50",
+          "limit": "800.00",
+          "difference": "0.00",
+          "basis": "申请原占用 0.00 元，本次入审 528.50 元",
+          "action": "passed"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-006",
+      "status": "in_review",
+      "amount": "1021.5",
+      "app_id": null,
+      "chain": [
+        "2001"
+      ],
+      "actions": [],
+      "reservations": [],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-007",
+      "status": "paid",
+      "amount": "2000.0",
+      "app_id": "ADV20261229-001",
+      "chain": [
+        "2001",
+        "4001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ],
+        [
+          "4001",
+          "approve"
+        ],
+        [
+          "3001",
+          "pay"
+        ]
+      ],
+      "reservations": [
+        [
+          2000.0
+        ]
+      ],
+      "active": 3,
+      "rejected": [
+        "duplicate_invoice"
+      ],
+      "rules": [
+        {
+          "nights": 1,
+          "estimated": false,
+          "rule_id": "T01",
+          "observed": "450.00",
+          "limit": "300.00",
+          "difference": "150.00",
+          "basis": "明细第 1 行，按 1 晚行金额",
+          "ticket_ref": "REIM20261229-007#3",
+          "action": "comment_required"
+        },
+        {
+          "rule_id": "BUD01",
+          "observed": "2000.00",
+          "limit": "1800.00",
+          "difference": "200.00",
+          "basis": "申请原占用 0.00 元，本次入审 2000.00 元",
+          "action": "comment_required"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-010",
+      "status": "approved",
+      "amount": "1999.99",
+      "app_id": null,
+      "chain": [
+        "2001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ]
+      ],
+      "reservations": [],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-011",
+      "status": "in_review",
+      "amount": "2000.0",
+      "app_id": null,
+      "chain": [
+        "2001",
+        "4001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ]
+      ],
+      "reservations": [],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-012",
+      "status": "in_review",
+      "amount": "2000.01",
+      "app_id": null,
+      "chain": [
+        "2001",
+        "4001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ]
+      ],
+      "reservations": [],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-020",
+      "status": "returned",
+      "amount": "2100.0",
+      "app_id": "ADV20261229-019",
+      "chain": [
+        "2001",
+        "4001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "return"
+        ]
+      ],
+      "reservations": [],
+      "active": 0,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "observed": "2100.00",
+          "limit": "800.00",
+          "difference": "1300.00",
+          "basis": "申请原占用 0.00 元，本次入审 2100.00 元",
+          "action": "comment_required"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-021",
+      "status": "voided",
+      "amount": "2100.0",
+      "app_id": "ADV20261229-019",
+      "chain": [
+        "2001",
+        "4001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ],
+        [
+          "4001",
+          "void"
+        ]
+      ],
+      "reservations": [],
+      "active": 0,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "observed": "2100.00",
+          "limit": "800.00",
+          "difference": "1300.00",
+          "basis": "申请原占用 0.00 元，本次入审 2100.00 元",
+          "action": "comment_required"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-024",
+      "status": "paid",
+      "amount": "528.5",
+      "app_id": "ADV20261229-023",
+      "chain": [
+        "2001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ],
+        [
+          "3001",
+          "pay"
+        ]
+      ],
+      "reservations": [
+        [
+          528.5
+        ]
+      ],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "BUD01",
+          "observed": "528.50",
+          "limit": "800.00",
+          "difference": "0.00",
+          "basis": "申请原占用 0.00 元，本次入审 528.50 元",
+          "action": "passed"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-025",
+      "status": "in_review",
+      "amount": "660.0",
+      "app_id": null,
+      "chain": [
+        "2001"
+      ],
+      "actions": [],
+      "reservations": [],
+      "active": 2,
+      "rejected": [
+        "duplicate_invoice"
+      ],
+      "rules": [
+        {
+          "nights": 2.0,
+          "estimated": false,
+          "rule_id": "T01",
+          "observed": "280.00",
+          "limit": "300.00",
+          "difference": "0.00",
+          "basis": "明细第 1 行，按 2 晚单价推算",
+          "ticket_ref": "REIM20261229-025#3",
+          "action": "passed"
+        },
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-026",
+      "status": "in_review",
+      "amount": "560.0",
+      "app_id": null,
+      "chain": [
+        "2001"
+      ],
+      "actions": [],
+      "reservations": [],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "estimated": true,
+          "rule_id": "T01",
+          "observed": "560.00",
+          "limit": "300.00",
+          "difference": "260.00",
+          "basis": "明细第 1 行晚数或单价不明，按行总额估算，需复核明细",
+          "ticket_ref": "REIM20261229-026#1",
+          "action": "comment_required"
+        },
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-027",
+      "status": "approved",
+      "amount": "100.0",
+      "app_id": null,
+      "chain": [
+        "2001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ]
+      ],
+      "reservations": [],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "R02",
+          "observed": "105.00",
+          "limit": "0.05",
+          "face_amount": "100.00",
+          "difference": "5.00",
+          "ratio": "0.05",
+          "basis": "单票正数申报额与票面金额的绝对差额除以票面金额",
+          "ticket_ref": "REIM20261229-027#1",
+          "action": "passed"
+        },
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-028",
+      "status": "approved",
+      "amount": "100.0",
+      "app_id": null,
+      "chain": [
+        "2001"
+      ],
+      "actions": [
+        [
+          "2001",
+          "approve"
+        ]
+      ],
+      "reservations": [],
+      "active": 1,
+      "rejected": [],
+      "rules": [
+        {
+          "rule_id": "R02",
+          "observed": "105.01",
+          "limit": "0.05",
+          "face_amount": "100.00",
+          "difference": "5.01",
+          "ratio": "0.0501",
+          "basis": "单票正数申报额与票面金额的绝对差额除以票面金额",
+          "ticket_ref": "REIM20261229-028#1",
+          "action": "notice"
+        },
+        {
+          "rule_id": "BUD01",
+          "action": "not_applicable",
+          "basis": "直接报销，预算检查不适用"
+        }
+      ]
+    },
+    {
+      "request_id": "REIM20261229-029",
+      "status": "returned",
+      "amount": null,
+      "app_id": null,
+      "chain": [],
+      "actions": [],
+      "reservations": [],
+      "active": 0,
+      "rejected": [
+        "duplicate_invoice",
+        "duplicate_invoice"
+      ],
+      "rules": []
+    },
+    {
+      "request_id": "REIM20261229-030",
+      "status": "returned",
+      "amount": null,
+      "app_id": null,
+      "chain": [],
+      "actions": [],
+      "reservations": [],
+      "active": 0,
+      "rejected": [
+        "invalid_date"
+      ],
+      "rules": []
+    },
+    {
+      "request_id": "REIM20261229-031",
+      "status": "returned",
+      "amount": null,
+      "app_id": null,
+      "chain": [],
+      "actions": [],
+      "reservations": [],
+      "active": 0,
+      "rejected": [
+        "invoice_expired"
+      ],
+      "rules": []
+    }
+  ]
+}

@@ -15,7 +15,9 @@ setup_logging()
 logger = get_logger("app.main")
 
 from app.api.advance import router as advance_router
+from app.api.assistant import router as assistant_router
 from app.api.auth import handle_validation_error, router as auth_router
+from app.api.dashboard import router as dashboard_router
 from app.api.reimburse import router as reimburse_router
 from app.container import Container, build_container
 from app.core.config import ASYNC_ENABLED, DEMO_EMPLOYEE_ID, RAG_VECTOR_DSN
@@ -116,3 +118,5 @@ app.add_exception_handler(RequestValidationError, handle_validation_error)
 app.include_router(auth_router)
 app.include_router(reimburse_router)
 app.include_router(advance_router)
+app.include_router(assistant_router)
+app.include_router(dashboard_router)

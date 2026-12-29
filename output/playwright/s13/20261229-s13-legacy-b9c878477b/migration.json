@@ -1,0 +1,68 @@
+{
+  "batch": "20261229-s13-legacy-b9c878477b",
+  "request_id": "REIM20261227-002",
+  "old_rows": {
+    "requests": 1,
+    "advance_applications": 1,
+    "advance_reservations": 1,
+    "messages": 4,
+    "sqlite_sequence": 3,
+    "emails": 0,
+    "submissions": 0,
+    "invoices": 1,
+    "invoice_items": 0,
+    "approval_records": 2,
+    "employees": 5,
+    "approver_roles": 4
+  },
+  "checkpoints": 14,
+  "runs": [
+    {
+      "round": 1,
+      "accounts": 6,
+      "old_rows_preserved": true,
+      "integrity": [
+        "ok",
+        "ok"
+      ],
+      "foreign_key_errors": 0,
+      "summary_match": true,
+      "amount": "528.50",
+      "risk_report": null,
+      "policy_version": null,
+      "owner_original_match": true,
+      "other": [
+        404,
+        404
+      ],
+      "cashier": [
+        200,
+        404
+      ]
+    },
+    {
+      "round": 2,
+      "accounts": 6,
+      "old_rows_preserved": true,
+      "integrity": [
+        "ok",
+        "ok"
+      ],
+      "foreign_key_errors": 0,
+      "summary_match": true,
+      "amount": "528.50",
+      "risk_report": null,
+      "policy_version": null,
+      "owner_original_match": true,
+      "other": [
+        404,
+        404
+      ],
+      "cashier": [
+        200,
+        404
+      ]
+    }
+  ],
+  "source_files_unchanged": 6
+}

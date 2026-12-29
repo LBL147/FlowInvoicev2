@@ -1,0 +1,34 @@
+{
+  "id": "C3",
+  "ms": 864,
+  "expected": [
+    "1800.00",
+    "2000.00",
+    "200.00"
+  ],
+  "refs": [
+    "差旅演示补充条款:累计预算与特批"
+  ],
+  "diff": [],
+  "calls": 1,
+  "model": "deepseek-v4-flash",
+  "reason": null,
+  "mode": "llm",
+  "actual": [
+    "差旅演示补充条款:累计预算与特批"
+  ],
+  "facts": [
+    [
+      "difference",
+      "200.00"
+    ],
+    [
+      "policy_version",
+      "travel-demo-v1"
+    ]
+  ],
+  "returned": "deepseek-flash",
+  "input": 189,
+  "output": 22,
+  "tokens": 211
+}

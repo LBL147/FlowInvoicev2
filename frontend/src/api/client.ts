@@ -1,6 +1,11 @@
 // API 客户端 —— 封装 fetch，统一错误处理（后端 400/403/404 的中文 detail 直接抛给界面）
 import type {
   AdvanceApplication,
+  AssistantReply,
+  DashboardDetails,
+  DashboardFilters,
+  DashboardOverview,
+  DashboardQuery,
   RequestDetail,
   RequestSummary,
   SessionInfo,
@@ -61,6 +66,27 @@ export function login(username: string, password: string) {
 export async function logout() {
   // 作用：注销返回 204 空响应，不尝试解析 JSON。
   await send("/api/auth/logout", { method: "POST" });
+}
+
+export function askAssistant(request_id: string, question: string, intent?: string) {
+  return request<AssistantReply>("/api/assistant/ask", json("POST", { request_id, question, intent }));
+}
+
+/** 两个看板接口共用同源会话与筛选编码，未指定月份时由服务端决定企业当月。 */
+function dashboardParams(filters: DashboardFilters | DashboardQuery) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value != null && value !== "") params.set(key, String(value));
+  }
+  return params.toString();
+}
+
+export function getDashboardOverview(filters: DashboardFilters) {
+  return request<DashboardOverview>(`/api/dashboard/overview?${dashboardParams(filters)}`);
+}
+
+export function getDashboardDetails(query: DashboardQuery) {
+  return request<DashboardDetails>(`/api/dashboard/details?${dashboardParams(query)}`);
 }
 
 function json(method: string, body: unknown): RequestInit {
@@ -127,6 +153,11 @@ export function pay(
 /** #93 发票原件取用：拼下载/预览 URL（同源相对路径 → Vite 代理到后端；对象存储权威副本） */
 export function originalUrl(requestId: string, objectKey: string): string {
   return `/api/requests/${encodeURIComponent(requestId)}/originals/${encodeURIComponent(objectKey)}`;
+}
+
+/** TXT/XML 预览共用会话失效处理，原件内容只按纯文本显示。 */
+export async function previewText(url: string) {
+  return (await send(url)).text();
 }
 
 export function getRequest(requestId: string): Promise<RequestDetail> {

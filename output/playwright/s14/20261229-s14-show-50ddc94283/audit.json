@@ -1,0 +1,34 @@
+{
+  "batch": "20261229-s14-show-50ddc94283",
+  "manifest_sha256": "1f2177cc3f8e2ebe1419ca47a5007588831e43472b51986f10ee97ac2f5b1b9d",
+  "request_id": "REIM20261229-005",
+  "frontend": "build-s14-10427424ac",
+  "elapsed_ms": 157027,
+  "screenshots": 36,
+  "webm_sha256": "269f2083aaee8b9198b5b7b0ea60cb8af0e9c2b809376b944e35acde134ea25b",
+  "delta_cents": [
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "checkpoints.sqlite": "ok",
+  "flowinvoice.db": "ok",
+  "records": [
+    [
+      "approve",
+      "2001"
+    ],
+    [
+      "approve",
+      "4001"
+    ],
+    [
+      "pay",
+      "3001"
+    ]
+  ],
+  "reservations": 1,
+  "active_sessions": 0
+}

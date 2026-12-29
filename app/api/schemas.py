@@ -2,7 +2,9 @@
 # 业务：接口边界参数校验；只做结构约束，不写业务逻辑
 from typing import Optional
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+from app.shared.analytics import Metric
 
 
 class LoginRequest(BaseModel):
@@ -20,6 +22,78 @@ class SessionInfo(BaseModel):
     permissions: list[str]
     expires_at: int
     csrf_token: str = Field(repr=False)
+
+
+class DashboardFilters(BaseModel):
+    """看板统一筛选。仅已付受月份影响，未传月份时取企业当月。"""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    month: str | None = Field(None, pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")
+    dept: str | None = Field(None, min_length=1, max_length=128)
+    expense_group: str | None = Field(None, min_length=1, max_length=64)
+
+
+class DashboardQuery(DashboardFilters):
+    """明细指标及从 1 开始的页码。"""
+    metric: Metric
+    page: int = Field(1, ge=1)
+    page_size: int = Field(20, ge=1, le=100)
+
+
+class DashboardScope(BaseModel):
+    """本次统计时点与实际筛选范围。"""
+    as_of: str
+    scope: str
+    month: str
+    dept: str | None
+    expense_group: str | None
+
+
+class DashboardMetrics(BaseModel):
+    """三项金额为两位小数字符串，需批注按单计数。"""
+    in_review: str
+    approved: str
+    paid: str
+    needs_comment: int
+
+
+class PaidMonth(BaseModel):
+    """自然月付款额。"""
+    month: str
+    amount: str
+
+
+class PaidCategory(BaseModel):
+    """按入审票种归集的付款额。"""
+    invoice_type: str
+    amount: str
+
+
+class DashboardOverview(DashboardScope):
+    """授权汇总不带单号或原件信息。"""
+    drilldown_metrics: list[Metric]
+    metrics: DashboardMetrics
+    trend: list[PaidMonth]
+    categories: list[PaidCategory]
+
+
+class DashboardRow(BaseModel):
+    """财务对账行，详情另行鉴权。"""
+    request_id: str
+    status: str
+    dept: str
+    expense_group: str
+    amount: str
+    payment_time: str | None
+
+
+class DashboardDetails(DashboardScope):
+    """全量过滤结果与本页明细。"""
+    metric: Metric
+    page: int
+    page_size: int
+    total: int
+    total_amount: str
+    items: list[DashboardRow]
 
 
 class AdvanceCreate(BaseModel):

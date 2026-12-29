@@ -1,0 +1,30 @@
+{
+  "id": "补充-P0",
+  "ms": 399,
+  "expected": [
+    "直属上级复核",
+    "2000.00"
+  ],
+  "refs": [
+    "timeline"
+  ],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [
+    "timeline"
+  ],
+  "facts": [
+    [
+      "stage",
+      "等待直属上级复核"
+    ],
+    [
+      "approval_limit",
+      "2000.00"
+    ]
+  ],
+  "returned": null
+}

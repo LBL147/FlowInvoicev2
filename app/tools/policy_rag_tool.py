@@ -19,6 +19,10 @@ class PolicyRagTool:
         self._index = index
         self._enabled = enabled
 
+    def published_clause(self, reference: str) -> str | None:
+        """按已发布文件的完整标题取正文，精确命中不依赖检索排名。"""
+        return next((c.text for c in self._index.chunks if c.clause_id == reference), None)
+
     def retrieve_basis(self, state: dict, top_k: int = 3) -> list[dict]:
         """按当前报销单状态检索制度条款依据"""
         if not self._enabled:

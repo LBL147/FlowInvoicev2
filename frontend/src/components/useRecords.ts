@@ -31,5 +31,10 @@ export function useRecords<T>(load: () => Promise<T>, poll = false) {
     return () => { active = false; window.clearTimeout(timer); };
   }, [load, poll, revision]);
 
-  return { data, error, loading: !error && data === undefined, reload: () => setRevision((n) => n + 1) };
+  function reload() {
+    // 作用：重试立即退出错误态，恢复加载提示，正常轮询保留已有表格。
+    setError("");
+    setRevision((n) => n + 1);
+  }
+  return { data, error, loading: !error && data === undefined, reload };
 }

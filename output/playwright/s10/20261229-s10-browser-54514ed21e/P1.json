@@ -1,0 +1,31 @@
+{
+  "id": "P1",
+  "ms": 405,
+  "expected": [
+    "直属上级",
+    "总经理终审",
+    "2000.00"
+  ],
+  "refs": [
+    "timeline"
+  ],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [
+    "timeline"
+  ],
+  "facts": [
+    [
+      "stage",
+      "等待总经理终审"
+    ],
+    [
+      "approval_limit",
+      "2000.00"
+    ]
+  ],
+  "returned": null
+}

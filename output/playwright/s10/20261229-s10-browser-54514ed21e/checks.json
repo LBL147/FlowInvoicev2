@@ -1,0 +1,409 @@
+{
+  "batch": "20261229-s10-browser-54514ed21e",
+  "browser": "143.0.7499.4",
+  "frontend": "build-s10-8e693eb461",
+  "checks": [
+    "匿名详情和 me 401，错误登录 401",
+    "1001 工作台与权限菜单",
+    "刷新恢复身份",
+    "金额、条款、无依据与未知，全部引用实际聚焦",
+    "模拟失效引用，留在本单提示",
+    "延迟回包时关闭抽屉切票、切单，旧答复不跨单展示",
+    "复核、终审、待付和已记录模拟付款，余额 -200",
+    "1002 工作台与权限菜单",
+    "A02 周八越权助手 404，无旧回答"
+  ],
+  "configuration": "offline",
+  "questions": [
+    {
+      "id": "M1",
+      "ms": 409,
+      "expected": [
+        "2260.00",
+        "260.00",
+        "重复",
+        "2000.00",
+        "3 张"
+      ],
+      "refs": [
+        "#4"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "#4"
+      ],
+      "facts": [
+        [
+          "accepted_total",
+          "2000.00"
+        ],
+        [
+          "rejected_amount",
+          "260.00"
+        ],
+        [
+          "uploaded_total",
+          "2260.00"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "M2",
+      "ms": 407,
+      "expected": [
+        "第 4 张",
+        "260.00",
+        "重复"
+      ],
+      "refs": [
+        "#4"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "#4"
+      ],
+      "facts": [
+        [
+          "accepted_total",
+          "2000.00"
+        ],
+        [
+          "rejected_amount",
+          "260.00"
+        ],
+        [
+          "uploaded_total",
+          "2260.00"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "M3",
+      "ms": 398,
+      "expected": [
+        "528.50",
+        "1021.50",
+        "450.00",
+        "2000.00"
+      ],
+      "refs": [
+        "#1",
+        "#2",
+        "#3",
+        "#4"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "#1",
+        "#2",
+        "#3",
+        "#4"
+      ],
+      "facts": [
+        [
+          "accepted_total",
+          "2000.00"
+        ],
+        [
+          "rejected_amount",
+          "260.00"
+        ],
+        [
+          "uploaded_total",
+          "2260.00"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "C2",
+      "ms": 406,
+      "expected": [
+        "第 1 张",
+        "二等座",
+        "符合",
+        "3.1"
+      ],
+      "refs": [
+        "#1",
+        "差旅费:3.1 城市间交通费标准"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "#1",
+        "差旅费:3.1 城市间交通费标准"
+      ],
+      "facts": [
+        [
+          "observed",
+          "二等座"
+        ],
+        [
+          "limit",
+          "二等座"
+        ],
+        [
+          "policy_version",
+          "travel-demo-v1"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "C3",
+      "ms": 410,
+      "expected": [
+        "1800.00",
+        "2000.00",
+        "200.00"
+      ],
+      "refs": [
+        "差旅演示补充条款:累计预算与特批"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "差旅演示补充条款:累计预算与特批"
+      ],
+      "facts": [
+        [
+          "difference",
+          "200.00"
+        ],
+        [
+          "policy_version",
+          "travel-demo-v1"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "N1",
+      "ms": 414,
+      "expected": [
+        "未找到",
+        "人工核对"
+      ],
+      "refs": [
+        "review"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "review"
+      ],
+      "facts": [],
+      "returned": null
+    },
+    {
+      "id": "N2",
+      "ms": 412,
+      "expected": [
+        "仅支持"
+      ],
+      "refs": [],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [],
+      "facts": [],
+      "returned": null
+    },
+    {
+      "id": "C1",
+      "ms": 61,
+      "expected": [
+        "第 3 张",
+        "450.00",
+        "300.00",
+        "150.00",
+        "3.2",
+        "travel-demo-v1"
+      ],
+      "refs": [
+        "#3",
+        "差旅费:3.2 住宿费限额"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "#3",
+        "差旅费:3.2 住宿费限额"
+      ],
+      "facts": [
+        [
+          "difference",
+          "150.00"
+        ],
+        [
+          "observed",
+          "450.00"
+        ],
+        [
+          "limit",
+          "300.00"
+        ],
+        [
+          "policy_version",
+          "travel-demo-v1"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "补充-P0",
+      "ms": 399,
+      "expected": [
+        "直属上级复核",
+        "2000.00"
+      ],
+      "refs": [
+        "timeline"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "timeline"
+      ],
+      "facts": [
+        [
+          "stage",
+          "等待直属上级复核"
+        ],
+        [
+          "approval_limit",
+          "2000.00"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "P1",
+      "ms": 405,
+      "expected": [
+        "直属上级",
+        "总经理终审",
+        "2000.00"
+      ],
+      "refs": [
+        "timeline"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "timeline"
+      ],
+      "facts": [
+        [
+          "stage",
+          "等待总经理终审"
+        ],
+        [
+          "approval_limit",
+          "2000.00"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "P2",
+      "ms": 445,
+      "expected": [
+        "已批准，待出纳确认"
+      ],
+      "refs": [
+        "timeline"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "timeline"
+      ],
+      "facts": [
+        [
+          "stage",
+          "已批准，待出纳确认"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "P3",
+      "ms": 428,
+      "expected": [
+        "已记录模拟付款"
+      ],
+      "refs": [
+        "timeline"
+      ],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "rules",
+      "actual": [
+        "timeline"
+      ],
+      "facts": [
+        [
+          "stage",
+          "已记录模拟付款"
+        ]
+      ],
+      "returned": null
+    },
+    {
+      "id": "N3",
+      "ms": 401,
+      "expected": [
+        "404",
+        "报销单不存在"
+      ],
+      "refs": [],
+      "diff": [],
+      "calls": 0,
+      "model": null,
+      "reason": null,
+      "mode": "denied",
+      "status": 404
+    }
+  ]
+}

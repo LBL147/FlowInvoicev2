@@ -1,0 +1,173 @@
+[
+  {
+    "batch": "20261229-qa-31e96c013e-INVALID-verify",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0,
+    "requests": [
+      [
+        "REIM20261229-002",
+        "paid",
+        "done"
+      ],
+      [
+        "REIM20261229-003",
+        "in_review",
+        "leader_decision"
+      ]
+    ]
+  },
+  {
+    "batch": "20261229-qa-31e96c013e-ready",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0,
+    "requests": [
+      [
+        "REIM20261229-002",
+        "paid",
+        "done"
+      ]
+    ]
+  },
+  {
+    "batch": "20261229-qa-api-28e5ec5b8c",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0,
+    "advance_cases": [
+      {
+        "id": "REIM20261229-078",
+        "status": "approved",
+        "reason": null,
+        "app_id": null
+      },
+      {
+        "id": "REIM20261229-077",
+        "status": "in_review",
+        "reason": null,
+        "app_id": "ADV20261229-074"
+      },
+      {
+        "id": "REIM20261229-076",
+        "status": "returned",
+        "reason": "advance_ambiguous",
+        "app_id": null
+      },
+      {
+        "id": "REIM20261229-075",
+        "status": "returned",
+        "reason": "advance_missing",
+        "app_id": null
+      }
+    ]
+  },
+  {
+    "batch": "20261229-s13-api-20cb46ce1e",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-0e651ecff5",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-157b0d7af5",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-49b26a2676",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-624b71e53c",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-8b71e788e8",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-ccc93cbaec",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-e0cb1621d0",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-e17e28dfe8",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-browser-ef90ae3ddf",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  },
+  {
+    "batch": "20261229-s13-legacy-b9c878477b",
+    "integrity": [
+      "ok",
+      "ok"
+    ],
+    "foreign_key_errors": 0,
+    "duplicate_payments": 0
+  }
+]

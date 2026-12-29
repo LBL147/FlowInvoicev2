@@ -1,0 +1,25 @@
+{
+  "id": "P3",
+  "ms": 428,
+  "expected": [
+    "已记录模拟付款"
+  ],
+  "refs": [
+    "timeline"
+  ],
+  "diff": [],
+  "calls": 0,
+  "model": null,
+  "reason": null,
+  "mode": "rules",
+  "actual": [
+    "timeline"
+  ],
+  "facts": [
+    [
+      "stage",
+      "已记录模拟付款"
+    ]
+  ],
+  "returned": null
+}

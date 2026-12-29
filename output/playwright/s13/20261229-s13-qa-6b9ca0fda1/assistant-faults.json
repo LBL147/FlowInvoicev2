@@ -1,0 +1,82 @@
+[
+  {
+    "injected": "no-key",
+    "fallback": "未配置助手密钥",
+    "mode": "rules",
+    "ms": 16,
+    "simulated_calls": 0,
+    "real_calls": 0
+  },
+  {
+    "injected": "disconnect",
+    "fallback": "网络不可用",
+    "mode": "rules",
+    "ms": 1313,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": "timeout",
+    "fallback": "模型超时",
+    "mode": "rules",
+    "ms": 7625,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": 429,
+    "fallback": "模型限流",
+    "mode": "rules",
+    "ms": 15,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": 503,
+    "fallback": "模型接口异常",
+    "mode": "rules",
+    "ms": 16,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": "invalid",
+    "fallback": "模型输出无效",
+    "mode": "rules",
+    "ms": 0,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": "fact",
+    "fallback": "事实不符",
+    "mode": "rules",
+    "ms": 0,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": "negation",
+    "fallback": "事实不符",
+    "mode": "rules",
+    "ms": 0,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": "citation",
+    "fallback": "引用不符",
+    "mode": "rules",
+    "ms": 16,
+    "simulated_calls": 1,
+    "real_calls": 0
+  },
+  {
+    "injected": "restored",
+    "fallback": null,
+    "mode": "llm",
+    "ms": 0,
+    "simulated_calls": 1,
+    "real_calls": 0
+  }
+]

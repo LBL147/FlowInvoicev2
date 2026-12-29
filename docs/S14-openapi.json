@@ -1,0 +1,2747 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FlowInvoice 发票报销智能 Agent 系统",
+    "description": "\n# 发票报销智能 Agent 系统（Demo）\n\n基于 **LangGraph 多 Agent 编排** 的差旅报销闭环演示：上传发票后，Agent 自动完成 **识别 → 模拟验真与查重 → 事前申请匹配 → 合规检查（RAG 制度依据）→ 审批链 → 审核总结 → 人工复核（HITL）→ 按金额决定是否终审 → 通知出纳模拟付款**，全程可追溯。\n\n## 演示角色（Mock 组织，数据源见 `app/adapters/org_data.yaml`，seed 进 employees/approver_roles 表，#27）\n| 工号 | 姓名 | 角色 |\n|---|---|---|\n| 1001 | 张三 | 报销人（员工） |\n| 1002 | 周八 | 研发员工 |\n| 2001 | 李四 | 张三的直属上级 |\n| 2003 | 吴九 | 周八的直属上级 |\n| 4001 | 孙七 | 总经理（最终审批） |\n| 3001 | 赵六 | 出纳（确认模拟付款） |\n\n## 5 分钟体验闭环\n请先用带账号批次，通过 `POST /api/auth/login` 登录对应人员。业务写请求携带本会话的 `X-CSRF-Token`，切换账号前退出。\n\n1. **员工** 通过 `POST /api/reimburse` 上传发票，取得 `request_id`。\n2. **直属上级** 通过 `POST /api/requests/{id}/decide` 提交 `action=approve` 和意见。\n3. 有效金额低于 2,000 元仅需直属上级审批，达到 2,000 元由**总经理**使用同一接口终审。合规检查未通过时，两级批准都须填写意见。\n4. **出纳** 通过 `POST /api/requests/{id}/pay` 确认模拟付款，单据转为 `paid`。\n5. 直属上级可退回（`return`），总经理可作废（`void`）。以 `allowed_actions` 查看当前可用操作。\n\n## 状态机速查\n- `status`：`in_review`（审批中）/ `returned`（退回）/ `approved`（已批准）/ `paid`（已打款）/ `voided`（作废）\n- `current_step`：`review`（待审核人复核）/ `leader_decision`（待领导决策）/ `done`（结束）\n",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/auth/login": {
+      "post": {
+        "tags": [
+          "账号与会话"
+        ],
+        "summary": "登录预置账号",
+        "description": "登录前尚无 CSRF 令牌，仅允许 JSON 请求并拒绝浏览器跨源提交。",
+        "operationId": "login_api_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "tags": [
+          "账号与会话"
+        ],
+        "summary": "恢复当前登录身份",
+        "description": "刷新页面后恢复服务端身份，无需浏览器脚本读取 Cookie。",
+        "operationId": "get_me_api_auth_me_get",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": [
+          "账号与会话"
+        ],
+        "summary": "退出当前会话",
+        "description": "先撤销服务端会话，再清除当前浏览器的 Cookie。",
+        "operationId": "logout_api_auth_logout_post",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reimburse": {
+      "post": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "提交报销（报销端 · 第一步）",
+        "description": "报销人上传发票，启动 Agent 自动闭环。\n\n**Agent 自动完成**：识别票面 → 模拟验真与活动票号查重 → 匹配事前申请 → 合规检查（引用 RAG 制度依据）→ 生成审批链 → 生成审核总结 → 通知审核人员，然后**挂起等待人工复核**。\n\n**入参**：上传发票文件 + 申报金额 + 报销模式 + 关联出差申请（可空，自动匹配）等表单；`direction` 为系统内部费用类型组路由键（当前固定 `travel`=差旅费用组，用户端不选择，多组并存后由系统按票据归类）。\n\n**报销模式**（`mode`）：默认 `advance`=关联事前申请（差旅行程票挂到已批出差申请、占用预算池）；选 `direct`=直接报销（未做事前申请，凭票直报、不进预算池）。\n\n**返回**：入审时返回 `request_id`、`current_step=review` 和实际 `approval_chain`。缺少直属上级或申请人自批时，返回 `returned` 与补正建议，释放本单票号。\n\n**异步模式**：启用 `FLOWINVOICE_ASYNC=1` 后提交返回 `202` + 任务状态（pending），实际处理在 Celery worker 中进行。\n\n> 演示请从本批 tickets 目录选择模拟票，显式关联本批 1,800.00 元申请。",
+        "operationId": "submit_reimburse_api_reimburse_post",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_submit_reimburse_api_reimburse_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestDetail"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "异步模式（FLOWINVOICE_ASYNC=1）：提交受理，worker 处理中，前端轮询任务状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmissionStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/submissions/{request_id}": {
+      "get": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "查询异步提交任务状态（提交后轮询用）",
+        "description": "异步模式（`FLOWINVOICE_ASYNC=1`）下 `POST /api/reimburse` 返回 `202` + pending 任务凭证，\n前端用本接口轮询任务状态：`pending`（排队中）→ `processing`（处理中）→ `succeeded`（已完成，\n单据已写入，可再查 `/api/requests/{request_id}`）或 `failed`（重试耗尽，附失败原因）。\n\n同步模式（默认）提交即返回完整详情，不会产生任务行 → 本接口 404。",
+        "operationId": "get_submission_status_api_submissions__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmissionStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/submissions": {
+      "get": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "异步提交任务列表（报销端可见，可按申报人/状态过滤）",
+        "description": "异步模式任务列表——报销端\"我的单据\"展示**处理失败的任务**用（失败任务不产生报销单，\n只有这里能看见，可重试）。\n\n- `employee_id`：仅可收窄本人任务范围，其他员工返回空列表\n- `status`：`pending` / `processing` / `succeeded` / `failed`\n\n同步模式提交不产生任务行 → 列表为空。",
+        "operationId": "list_submission_status_api_submissions_get",
+        "parameters": [
+          {
+            "name": "employee_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Employee Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SubmissionStatus"
+                  },
+                  "title": "Response List Submission Status Api Submissions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/submissions/{request_id}/retry": {
+      "post": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "重试失败的异步提交任务（报销端）",
+        "description": "把 `failed` 的任务复位为 `pending` 并重新投递执行（报销人修正输入后可重试，无需整单重传；\nbroker 不可达时降级同步直跑）。\n\n- 仅 `failed` 可重试：`pending/processing` 是进行中，`succeeded` 已完成 → 400\n- 重试成功后前端继续轮询（pending → succeeded），单据在 `succeeded` 后查询详情",
+        "operationId": "retry_failed_submission_api_submissions__request_id__retry_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmissionStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}/decide": {
+      "post": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "审批决策（审核端 / 领导端）",
+        "description": "恢复挂起的人工审批并提交决策。**允许的动作随当前步骤自动校验**（防止越权；判定读图实时状态，\n双写落后不会放行错步/离场角色）：\n\n| 当前步骤 | 可用动作 | 结果 |\n|---|---|---|\n| `review`（审核人员复核） | `approve` | 有效金额低于 2,000 元直接批准，达到 2,000 元转总经理终审并发送模拟邮件 |\n| `review`（审核人员复核） | `return` | 退回 → 报销单 `returned`，通知报销人修改重提 |\n| `leader_decision`（领导决策） | `approve` | 最终批准 → 单据 `approved`，通知财务出纳付款 |\n| `leader_decision`（领导决策） | `void` | 作废 → 单据 `voided`，通知全部审批链角色 |\n\n合规检查有未通过项时，两级批准都必须填写审批意见（特批理由），空白返回 400。未登录 401，无权执行 403，不可见单据 404。\n\n**幂等**：单据已终态且本次决策与已记录完全一致（双击 / 客户端重试）→ 直接返回当前状态，不二次推进、不重发通知。\n\n**入参**：`action`（approve / return / void）、`comment`（意见，退回/作废时填原因）。决策人由登录会话确定。\n\n**返回**：决策后的最新状态（步骤推进 / 终态 + 通知留痕）。",
+        "operationId": "decide_request_api_requests__request_id__decide_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}/pay": {
+      "post": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "确认模拟付款（出纳端 · 审批通过后）",
+        "description": "出纳在**审批通过（`approved`）**后确认模拟付款，单据转为 `paid` 并通知报销人。重复确认返回 403，不重复记账。\n\n**业务边界**：审批≠支付——审批链角色只批准不碰钱；打款是财务域动作，仅出纳（角色\"财务\"）可执行，越权 → 403。\n\n**入参**：`comment`（打款备注，如转账流水号）。出纳工号由登录会话确定。\n\n**返回**：打款后的最新状态（`status=paid` + `payment` 打款记录 + 站内通知留痕）。",
+        "operationId": "pay_request_api_requests__request_id__pay_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}": {
+      "get": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "查询报销单详情",
+        "description": "查看授权报销单的流程、审核总结、合规检查结果和审批链，仅返回本人的通知及邮件。\n\n报销端刷新\"我的单据\"、审核端加载复核页都用它。`paused=true` 表示当前正等着某个人操作。",
+        "operationId": "get_request_detail_api_requests__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}/originals/{object_key}": {
+      "get": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "查看/下载发票原件（对象存储取用，#93）",
+        "description": "按票据的 `object_key` 取发票原件字节返回（源文件权威副本在对象存储，本地临时缓存不可依赖）。\n\n**权限边界**：须可见本单、有 originals.read 且原件键属于本单，校验失败统一 404。\n图片/PDF 按媒体类型内联预览（浏览器新标签直接打开），其余类型浏览器按下载处理（保留原文件名）。\n\n报销端查看自己的原件、审核端/领导端复核 Agent 结论时核对票面用。",
+        "operationId": "get_original_api_requests__request_id__originals__object_key__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "object_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Object Key"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/requests": {
+      "get": {
+        "tags": [
+          "报销"
+        ],
+        "summary": "报销单列表",
+        "description": "报销单列表仅含本人、当前指派、本人已处理或出纳授权的待付与已付单。状态、申报人和待办审批人筛选只能缩小范围。\n\n- `employee_id`：只看某申报人的单据（报销端\"我的单据\"）\n- `approver_id`：只看当前步骤待该人审批的单据（审核端/领导端\"待办\"；review 步=链首审批人，leader_decision 步=链尾决策人）\n\n报销端\"我的单据\"、审核端\"待办\"、管理端驾驶舱的数据源。",
+        "operationId": "list_requests_api_requests_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "employee_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Employee Id"
+            }
+          },
+          {
+            "name": "approver_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Approver Id"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RequestSummary"
+                  },
+                  "title": "Response List Requests Api Requests Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/advance": {
+      "post": {
+        "tags": [
+          "事前申请"
+        ],
+        "summary": "创建事前申请单",
+        "description": "出差前先提交事前申请（**差旅报销的前置条件**——没有有效申请单，报销会直接退回）。\n\n创建后自动计算**有效期**（结束日期 + 政策天数，默认 30 天）。报销时系统按 **员工工号 + 业务方向 + 开票日期** 自动匹配：日期落在 `[start_date, end_date]` 区间且未过期才有效。\n\n> Demo 启动时已自动种入一份员工 1001 的差旅申请（覆盖今天 ±4 天），所以直接走报销也能匹配成功；本接口用于新增更多申请。",
+        "operationId": "create_advance_api_advance_post",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdvanceCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdvanceDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/advances": {
+      "get": {
+        "tags": [
+          "事前申请"
+        ],
+        "summary": "事前申请列表",
+        "description": "事前申请单列表，支持按状态（`active` / `expired`）与员工过滤；每条附**预算占用信息**（`reserved_amount` 已报合计、`remaining_amount` 剩余额度）。\n\n状态按**有效期实时判定**（#104）：`active`=未过 `valid_until`；`expired`=已过有效期（数据库不物理写 expired，匹配有效性由查询日期门保证）。\n\n仅返回本人申请。员工过滤条件不能扩大范围，审批只能查看授权报销单上的申请快照。",
+        "operationId": "list_advances_api_advances_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "employee_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Employee Id"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdvanceDetail"
+                  },
+                  "title": "Response List Advances Api Advances Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/assistant/ask": {
+      "post": {
+        "tags": [
+          "单据助手"
+        ],
+        "summary": "Ask",
+        "description": "鉴权并获取当前单据快照之后，才允许独立助手客户端润色。",
+        "operationId": "ask_api_assistant_ask_post",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ask"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/overview": {
+      "get": {
+        "tags": [
+          "财务看板"
+        ],
+        "summary": "Overview",
+        "description": "公司授权汇总，单独列出允许点击的指标。",
+        "operationId": "overview_api_dashboard_overview_get",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
+            }
+          },
+          {
+            "name": "dept",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dept"
+            }
+          },
+          {
+            "name": "expense_group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expense Group"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardOverview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/details": {
+      "get": {
+        "tags": [
+          "财务看板"
+        ],
+        "summary": "Details",
+        "description": "汇总、财务明细和所选指标逐一授权，禁止截取部分审单冒充公司明细。",
+        "operationId": "details_api_dashboard_details_get",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
+            }
+          },
+          {
+            "name": "dept",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dept"
+            }
+          },
+          {
+            "name": "expense_group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expense Group"
+            }
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "in_review",
+                "approved",
+                "paid",
+                "needs_comment"
+              ],
+              "type": "string",
+              "title": "Metric"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AdvanceCreate": {
+        "properties": {
+          "direction": {
+            "type": "string",
+            "title": "Direction",
+            "description": "业务方向",
+            "default": "travel"
+          },
+          "start_date": {
+            "type": "string",
+            "title": "Start Date",
+            "description": "出差开始日期 YYYY-MM-DD"
+          },
+          "end_date": {
+            "type": "string",
+            "title": "End Date",
+            "description": "出差结束日期 YYYY-MM-DD"
+          },
+          "estimated_amount": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Estimated Amount",
+            "description": "预估金额"
+          },
+          "purpose": {
+            "type": "string",
+            "title": "Purpose",
+            "description": "出差事由",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "start_date",
+          "end_date",
+          "estimated_amount"
+        ],
+        "title": "AdvanceCreate",
+        "description": "创建事前申请单"
+      },
+      "AdvanceDetail": {
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "title": "App Id",
+            "description": "事前申请单号"
+          },
+          "employee_id": {
+            "type": "string",
+            "title": "Employee Id",
+            "description": "员工工号",
+            "default": ""
+          },
+          "direction": {
+            "type": "string",
+            "title": "Direction",
+            "description": "业务方向（travel=差旅）",
+            "default": ""
+          },
+          "start_date": {
+            "type": "string",
+            "title": "Start Date",
+            "description": "出差开始日期 YYYY-MM-DD",
+            "default": ""
+          },
+          "end_date": {
+            "type": "string",
+            "title": "End Date",
+            "description": "出差结束日期 YYYY-MM-DD",
+            "default": ""
+          },
+          "valid_until": {
+            "type": "string",
+            "title": "Valid Until",
+            "description": "有效期截止日期（过期后不可再匹配报销）",
+            "default": ""
+          },
+          "estimated_amount": {
+            "type": "number",
+            "title": "Estimated Amount",
+            "description": "预估金额",
+            "default": 0
+          },
+          "purpose": {
+            "type": "string",
+            "title": "Purpose",
+            "description": "出差事由",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "active=有效 / expired=已过期（按 valid_until 实时派生，不物理写 expired，#104）",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "description": "创建时间",
+            "default": ""
+          },
+          "reserved_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserved Amount",
+            "description": "已占用合计（approved 报销单按票面累计，列表接口附）",
+            "default": 0
+          },
+          "remaining_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Amount",
+            "description": "剩余额度 = 预估 - 已占用（可为负=超支）",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_id"
+        ],
+        "title": "AdvanceDetail",
+        "description": "事前申请单详情（创建 / 列表返回结构）"
+      },
+      "Ask": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "question"
+        ],
+        "title": "Ask",
+        "description": "只接受本次查询条件，不接收来自页面的金额、权限或历史上下文。"
+      },
+      "Body_submit_reimburse_api_reimburse_post": {
+        "properties": {
+          "file": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "binary",
+                "contentMediaType": "application/octet-stream"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File",
+            "description": "单张发票文件（与 files 二选一；兼容单票调用/旧客户端）"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "binary",
+                  "contentMediaType": "application/octet-stream"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files",
+            "description": "#A 批量发票（1..10 张，与 file 二选一）"
+          },
+          "direction": {
+            "type": "string",
+            "title": "Direction",
+            "description": "费用类型组（内部路由键；当前仅差旅 travel=个人报销首个实例）",
+            "default": "travel"
+          },
+          "purpose": {
+            "type": "string",
+            "title": "Purpose",
+            "description": "报销事由",
+            "default": ""
+          },
+          "declared_amount": {
+            "type": "number",
+            "title": "Declared Amount",
+            "description": "申报金额（税前）；单票=该票申报额；多票留 0 按票面申报（与票面比对见风险标记）",
+            "default": 0.0
+          },
+          "payment_method": {
+            "type": "string",
+            "title": "Payment Method",
+            "description": "personal=个人垫付/corporate=对公付款",
+            "default": "personal"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "报销模式：advance=关联事前申请（默认）/ direct=直接报销（不关联，不进预算池）",
+            "default": "advance"
+          },
+          "app_id": {
+            "type": "string",
+            "title": "App Id",
+            "description": "关联事前申请单号（advance 模式可空自动匹配；direct 模式忽略）",
+            "default": ""
+          },
+          "parent_request_id": {
+            "type": "string",
+            "title": "Parent Request Id",
+            "description": "退回重提留痕：原报销单号（该单须已退回/作废）",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Body_submit_reimburse_api_reimburse_post"
+      },
+      "DashboardDetails": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "month": {
+            "type": "string",
+            "title": "Month"
+          },
+          "dept": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dept"
+          },
+          "expense_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expense Group"
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "in_review",
+              "approved",
+              "paid",
+              "needs_comment"
+            ],
+            "title": "Metric"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "total_amount": {
+            "type": "string",
+            "title": "Total Amount"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardRow"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "scope",
+          "month",
+          "dept",
+          "expense_group",
+          "metric",
+          "page",
+          "page_size",
+          "total",
+          "total_amount",
+          "items"
+        ],
+        "title": "DashboardDetails",
+        "description": "全量过滤结果与本页明细。"
+      },
+      "DashboardMetrics": {
+        "properties": {
+          "in_review": {
+            "type": "string",
+            "title": "In Review"
+          },
+          "approved": {
+            "type": "string",
+            "title": "Approved"
+          },
+          "paid": {
+            "type": "string",
+            "title": "Paid"
+          },
+          "needs_comment": {
+            "type": "integer",
+            "title": "Needs Comment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "in_review",
+          "approved",
+          "paid",
+          "needs_comment"
+        ],
+        "title": "DashboardMetrics",
+        "description": "三项金额为两位小数字符串，需批注按单计数。"
+      },
+      "DashboardOverview": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "month": {
+            "type": "string",
+            "title": "Month"
+          },
+          "dept": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dept"
+          },
+          "expense_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expense Group"
+          },
+          "drilldown_metrics": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "in_review",
+                "approved",
+                "paid",
+                "needs_comment"
+              ]
+            },
+            "type": "array",
+            "title": "Drilldown Metrics"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/DashboardMetrics"
+          },
+          "trend": {
+            "items": {
+              "$ref": "#/components/schemas/PaidMonth"
+            },
+            "type": "array",
+            "title": "Trend"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/PaidCategory"
+            },
+            "type": "array",
+            "title": "Categories"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "scope",
+          "month",
+          "dept",
+          "expense_group",
+          "drilldown_metrics",
+          "metrics",
+          "trend",
+          "categories"
+        ],
+        "title": "DashboardOverview",
+        "description": "授权汇总不带单号或原件信息。"
+      },
+      "DashboardRow": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "dept": {
+            "type": "string",
+            "title": "Dept"
+          },
+          "expense_group": {
+            "type": "string",
+            "title": "Expense Group"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          },
+          "payment_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Time"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "status",
+          "dept",
+          "expense_group",
+          "amount",
+          "payment_time"
+        ],
+        "title": "DashboardRow",
+        "description": "财务对账行，详情另行鉴权。"
+      },
+      "DecideRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "pattern": "^(approve|return|void)$",
+            "title": "Action",
+            "description": "approve/return/void"
+          },
+          "comment": {
+            "type": "string",
+            "title": "Comment",
+            "description": "意见/原因",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "DecideRequest",
+        "description": "审批决策（人工复核 / 领导决策共用）"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LoginRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "format": "password",
+            "title": "Password",
+            "writeOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "description": "预置账号登录，口令不进入模型的可读表示。"
+      },
+      "MatchedRequest": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/MatchedTicket"
+            },
+            "type": "array",
+            "title": "Tickets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "amount",
+          "tickets"
+        ],
+        "title": "MatchedRequest",
+        "description": "已授权单据在该商户当日的金额小计。"
+      },
+      "MatchedTicket": {
+        "properties": {
+          "ticket_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Ref"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ticket_ref",
+          "amount"
+        ],
+        "title": "MatchedTicket",
+        "description": "仅返回入审票面和单内引用，旧票无引用时留空。"
+      },
+      "PaidCategory": {
+        "properties": {
+          "invoice_type": {
+            "type": "string",
+            "title": "Invoice Type"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "invoice_type",
+          "amount"
+        ],
+        "title": "PaidCategory",
+        "description": "按入审票种归集的付款额。"
+      },
+      "PaidMonth": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "title": "Month"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "month",
+          "amount"
+        ],
+        "title": "PaidMonth",
+        "description": "自然月付款额。"
+      },
+      "PayRequest": {
+        "properties": {
+          "comment": {
+            "type": "string",
+            "title": "Comment",
+            "description": "打款备注（如转账流水号）",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PayRequest",
+        "description": "出纳打款（审批通过后由财务出纳确认打款）"
+      },
+      "RequestDetail": {
+        "properties": {
+          "policy_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Version"
+          },
+          "employee_dept_snapshot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Dept Snapshot",
+            "description": "提交时部门，旧单可为空"
+          },
+          "allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Actions",
+            "description": "当前账号可执行动作 approve、return、void、pay 或 resubmit，空列表表示只读"
+          },
+          "risk_report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RiskReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "description": "报销单号（也是 LangGraph 图执行的 thread_id）"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "流程状态：in_review=审批中 / returned=退回 / approved=已批准 / paid=已打款 / voided=作废"
+          },
+          "current_step": {
+            "type": "string",
+            "title": "Current Step",
+            "description": "当前挂起点：review=待审核人复核 / leader_decision=待领导决策 / done=结束",
+            "default": ""
+          },
+          "business_type": {
+            "type": "string",
+            "title": "Business Type",
+            "description": "业务方向（travel=差旅）",
+            "default": ""
+          },
+          "parent_request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Request Id",
+            "description": "退回重提留痕：本次报销由哪个原单退回/作废后重提（无则不填）"
+          },
+          "original_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Key",
+            "description": "旧版单票原件键，仅在原件可见时提供"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "description": "Agent 生成的审核总结（含『政策依据』条款引用，供复核追溯）",
+            "default": ""
+          },
+          "invoice_data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Data",
+            "description": "票面信息：发票号码 / 类型 / 开票日期 / 金额 / 项目 / 风险标记（多票批=首张被接受票镜像，总览看 tickets）"
+          },
+          "tickets": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tickets",
+            "description": "#A 多票批：被接受并入审的票列表，每张含 invoice_input/invoice_data/verification/compliance_checks"
+          },
+          "rejected": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejected",
+            "description": "#A 多票批：被拒票列表（每张含 category/message/suggestion 原因，不进审批，供报销人重传）"
+          },
+          "total_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Amount",
+            "description": "#A 多票批：Σ 被接受票面金额（审批链档位 / 预算占用 / 通知金额的请求级口径；单票=票面金额）"
+          },
+          "verification": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification",
+            "description": "验真结果：verified=真伪 / duplicate=是否重复报销 / note=说明"
+          },
+          "advance_application": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advance Application",
+            "description": "匹配到的事前申请单（含有效期；匹配失败则为 None）"
+          },
+          "compliance_checks": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compliance Checks",
+            "description": "合规检查逐项结果（item / passed / detail）"
+          },
+          "policy_basis": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Basis",
+            "description": "制度条款依据（RAG 检索命中：clause_id / source / text / score）"
+          },
+          "approval_chain": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Chain",
+            "description": "本单审批链快照（角色、工号、姓名、部门）"
+          },
+          "return_reason": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Reason",
+            "description": "退回原因（category / message / suggestion 重提建议）"
+          },
+          "approval_records": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Records",
+            "description": "已产生的审批记录（角色 / 决策 / 意见）"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision",
+            "description": "最近一次决策内容：{action: approve/return/void, comment: 意见, actor: 决策人工号}"
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment",
+            "description": "打款记录：{actor: 出纳工号, comment: 备注, time}（出纳确认打款后产生）"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused",
+            "description": "是否处于人工挂起（等待审核复核 / 领导决策）",
+            "default": false
+          },
+          "messages": {
+            "items": {},
+            "type": "array",
+            "title": "Messages",
+            "description": "站内消息留痕（通知对象 / 内容）"
+          },
+          "emails": {
+            "items": {},
+            "type": "array",
+            "title": "Emails",
+            "description": "邮件留痕（发给领导的审批邮件）"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "status"
+        ],
+        "title": "RequestDetail",
+        "description": "报销单详情（提交 / 审批决策 / 详情查询的通用返回结构）"
+      },
+      "RequestSummary": {
+        "properties": {
+          "policy_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Version"
+          },
+          "employee_dept_snapshot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Dept Snapshot",
+            "description": "提交时部门，旧单可为空"
+          },
+          "allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Actions",
+            "description": "当前账号可执行动作 approve、return、void、pay 或 resubmit，空列表表示只读"
+          },
+          "review_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Count"
+          },
+          "notice_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice Count"
+          },
+          "rejected_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejected Count"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "description": "报销单号"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "流程状态：in_review=审批中 / returned=退回 / approved=已批准 / paid=已打款 / voided=作废"
+          },
+          "current_step": {
+            "type": "string",
+            "title": "Current Step",
+            "description": "当前步骤：review=待审核复核 / leader_decision=待领导决策 / done=结束"
+          },
+          "business_type": {
+            "type": "string",
+            "title": "Business Type",
+            "description": "业务方向（travel=差旅）",
+            "default": ""
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount",
+            "description": "票面金额"
+          },
+          "employee_id": {
+            "type": "string",
+            "title": "Employee Id",
+            "description": "员工工号",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "description": "创建时间"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "description": "更新时间"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "status",
+          "current_step",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "RequestSummary",
+        "description": "报销单摘要（列表项）"
+      },
+      "RiskItem": {
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          },
+          "clause_ref": {
+            "type": "string",
+            "title": "Clause Ref"
+          },
+          "ticket_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Ref"
+          },
+          "upload_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Index"
+          },
+          "observed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "difference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          },
+          "line_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Index"
+          },
+          "nights": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nights"
+          },
+          "estimated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated"
+          },
+          "grade": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grade"
+          },
+          "app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Id"
+          },
+          "reserved_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserved Amount"
+          },
+          "current_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Amount"
+          },
+          "face_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Amount"
+          },
+          "ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ratio"
+          },
+          "invoice_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Date"
+          },
+          "matches": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MatchedRequest"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_id",
+          "scope",
+          "action",
+          "basis",
+          "clause_ref"
+        ],
+        "title": "RiskItem",
+        "description": "金额证据按元保留两位小数，席别为原文，比例为小数串。"
+      },
+      "RiskReport": {
+        "properties": {
+          "review_count": {
+            "type": "integer",
+            "title": "Review Count"
+          },
+          "notice_count": {
+            "type": "integer",
+            "title": "Notice Count"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RiskItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          },
+          "policy": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Policy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "review_count",
+          "notice_count",
+          "items",
+          "evidence_refs",
+          "policy"
+        ],
+        "title": "RiskReport"
+      },
+      "SessionInfo": {
+        "properties": {
+          "employee_id": {
+            "type": "string",
+            "title": "Employee Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "dept": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dept"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions"
+          },
+          "expires_at": {
+            "type": "integer",
+            "title": "Expires At"
+          },
+          "csrf_token": {
+            "type": "string",
+            "title": "Csrf Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "employee_id",
+          "name",
+          "dept",
+          "roles",
+          "permissions",
+          "expires_at",
+          "csrf_token"
+        ],
+        "title": "SessionInfo",
+        "description": "登录和刷新共用的当前身份，失效时间为 UTC Unix 秒。"
+      },
+      "SubmissionStatus": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "description": "报销单号（任务主键）"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "任务状态：pending=排队中 / processing=处理中 / succeeded=已完成 / failed=失败",
+            "default": "pending"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "description": "已重试次数（失败自动退避重试）",
+            "default": 0
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "失败原因 {type, message}（重试耗尽后出现）"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At",
+            "description": "创建时间",
+            "default": ""
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "description": "更新时间",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id"
+        ],
+        "title": "SubmissionStatus",
+        "description": "异步任务状态（#52：异步模式提交后立即返回，worker 处理后更新；前端轮询用，docs/06 §2）"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "报销",
+      "description": "报销主流程：提交报销、审批决策、状态查询"
+    },
+    {
+      "name": "事前申请",
+      "description": "出差事前申请（差旅报销的前置条件）"
+    }
+  ]
+}
