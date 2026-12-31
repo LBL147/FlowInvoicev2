@@ -1,5 +1,5 @@
 import {
-  TeamOutlined, KeyOutlined,
+  TeamOutlined, KeyOutlined, ApartmentOutlined, SafetyCertificateOutlined, UserSwitchOutlined, HistoryOutlined,
   AppstoreOutlined, AuditOutlined, CalendarOutlined, ExperimentOutlined, FileAddOutlined, LogoutOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, PieChartOutlined, ProfileOutlined, WalletOutlined, CommentOutlined,
 } from "@ant-design/icons";
@@ -17,6 +17,8 @@ import type { ProcessStatus } from "./api/types";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
 import { FinanceChatPage } from "./pages/FinanceChatPage";
 import { UsersPage, UserDialog } from "./pages/UsersPage";
+import { OrganizationPanel } from "./pages/OrganizationPanel";
+import { AuditPage } from "./pages/AuditPage";
 
 // 作用：只在当前会话内传递列表筛选、手选申请或原单号，页面重新从授权接口读取数据。
 type Destination = {
@@ -41,13 +43,20 @@ const PAGES = [
   { key: "mine", label: "我的报销", icon: <ProfileOutlined />, permission: "requests.own", Page: MyRequestsPage },
   { key: "advance", label: "事前申请", icon: <CalendarOutlined />, permission: "advance.create", Page: AdvancePage },
   { key: "users", label: "用户管理", icon: <TeamOutlined />, permission: "system.manage", Page: UsersPage },
+  { key: "departments", label: "部门管理", icon: <ApartmentOutlined />, permission: "system.manage",
+    Page: () => <OrganizationPanel section="部门管理" /> },
+  { key: "roles", label: "角色与权限", icon: <SafetyCertificateOutlined />, permission: "system.manage",
+    Page: () => <OrganizationPanel section="角色与权限" /> },
+  { key: "assignments", label: "审批指派", icon: <UserSwitchOutlined />, permission: "system.manage",
+    Page: () => <OrganizationPanel section="审批指派" /> },
+  { key: "audit", label: "审计日志", icon: <HistoryOutlined />, permission: "system.manage", Page: AuditPage },
 ];
 
 /** 菜单与实际挂载页面使用同一份权限过滤结果，空授权不加载业务数据。 */
 function Shell() {
   const { user, can, signOut } = useRole();
   const { message } = AntApp.useApp();
-  const [target, navigate] = useState<Destination>({ key: "home" });
+  const [target, navigate] = useState<Destination>(() => ({ key: history.state?.management ?? "home" }));
   const [busy, setBusy] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -60,6 +69,14 @@ function Shell() {
   const selected = visible.find((item) => item.key === target.key) ?? visible[0];
   const Page = selected?.Page;
   const title = selected?.label ?? "业务导航";
+  const items = (management: boolean) => visible.filter(item => (item.permission === "system.manage") === management)
+    .map(({ key, label, icon }) => ({ key, label, icon, "aria-label": label }));
+  const compact = !narrow && collapsed;
+
+  // 作用：刷新仅恢复已授权的管理页，不持久化查询条件和身份。
+  useEffect(() => {
+    history.replaceState(selected?.permission === "system.manage" ? { management: selected.key } : null, "");
+  }, [selected]);
 
   // 作用：跨断点只重置临时菜单，保留当前页、未提交表单与桌面折叠偏好。
   useEffect(() => { setOpen(false); }, [narrow]);
@@ -87,13 +104,22 @@ function Shell() {
   const navigation = (
     <nav aria-label="业务导航" className="navigation">
       <Brand compact={!narrow && collapsed} />
-      <div className="nav-caption">{narrow || !collapsed ? "业务导航" : null}</div>
+      {authorized && <div className="nav-caption">{!compact && "业务导航"}</div>}
       <Menu
         theme="dark"
         mode="inline"
         selectedKeys={selected ? [selected.key] : []}
-        items={visible.map(({ key, label, icon }) => ({ key, label, icon, "aria-label": label }))}
-        onClick={({ key }) => { if (key !== selected?.key) navigate({ key }); if (narrow) closeMenu(); }}
+        items={[...items(false), can("system.manage") ? {
+          key: "system", type: "group", label: compact ? null : "系统管理", children: items(true),
+        } : null]}
+        onClick={({ key, domEvent }) => {
+          if (key !== selected?.key) navigate({ key });
+          if (narrow) {
+            // 作用：抽屉销毁会把焦点还给按钮，阻止同一次 Enter 默认激活它。
+            domEvent.preventDefault();
+            closeMenu();
+          }
+        }}
       />
       {narrow && mode}
     </nav>

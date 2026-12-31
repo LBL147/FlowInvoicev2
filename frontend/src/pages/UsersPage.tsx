@@ -1,12 +1,12 @@
 import { CheckCircleOutlined, MinusCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Card, Empty, Form, Input, Modal, Select, Space, Table, Tabs, Tag } from "antd";
+import { Alert, App, Button, Card, Empty, Form, Input, Modal, Select, Space, Table, Tag } from "antd";
 import { useCallback, useState } from "react";
 import { changePassword, createUser, editUser, listUsers, openAccount, resetPassword, setAccountStatus } from "../api/client";
 import type { EmployeeProfile, ManagedUser, UserDirectory, UserFilters } from "../api/types";
 import { Retry } from "../components/RequestTable";
 import { useRecords } from "../components/useRecords";
 import { useRole } from "../context/RoleContext";
-import { OrganizationPanel, RoleDialog } from "./OrganizationPanel";
+import { RoleDialog } from "./OrganizationPanel";
 import "./users.css";
 
 const states = {
@@ -28,15 +28,6 @@ const options = (values?: string[]) => values?.map(value => ({ label: value, val
 
 /** 列表只接收档案投影。未开户、已停用与已启用各自提供可用操作。 */
 export function UsersPage() {
-  const [section, select] = useState("员工管理");
-  return <>
-    <Tabs activeKey={section} onChange={select}
-      items={["员工管理", "部门管理", "角色与权限", "审批指派"].map(label => ({ label, key: label }))} />
-    {section === "员工管理" ? <Employees /> : <OrganizationPanel section={section} />}
-  </>;
-}
-
-function Employees() {
   const [roles, setRoles] = useState<ManagedUser>();
   const { user } = useRole();
   const [filters, setFilters] = useState<UserFilters>({});

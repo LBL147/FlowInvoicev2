@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 
-module.exports = async function verifyUsers({ browser, base, output, restart, adminPassword, directory, step, organization, password }) {
+module.exports = async function verifyUsers({ browser, base, output, restart, adminPassword, directory, step, organization, audit, password }) {
   const secret = () => randomBytes(20).toString("hex");
   const id = randomBytes(5).toString("hex");
   const first = secret(), second = secret(), third = secret(), opened = secret();
@@ -80,12 +80,18 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
   const employee = await device();
   await login(admin, "9001", adminPassword);
   await visible(row("9001"));
-  assert.deepEqual(await admin.getByRole("menuitem").allTextContents(), ["用户管理"]);
+  await visible(text(admin.locator("nav"), "系统管理"));
+  assert.deepEqual(await admin.getByRole("menuitem").allTextContents(),
+    ["用户管理", "部门管理", "角色与权限", "审批指派", "审计日志"]);
+  if (audit) return require("./browser_audit.cjs")({
+    admin, employee, base, output, restart, step, password, errors, db, id, add, modal, button, visible, row,
+    text, device, login, choose, confirm,
+  });
   if (organization) return require("./browser_organization.cjs")({
     admin, employee, base, directory, output, restart, step, password, errors, db, before, history,
     button, field, modal, visible, row, text, device, login, choose, setPassword, confirm, secret,
   });
-  checks.push("管理员仅用户管理");
+  checks.push("管理员仅系统管理");
   step("新建与重复工号");
   await add();
   await confirm(admin, "新增员工");

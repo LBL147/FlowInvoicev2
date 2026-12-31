@@ -15,7 +15,8 @@ env.FLOWINVOICE_LLM_API_KEY = "";
 const assistant = process.argv.includes("--assistant");
 const rehearsal = process.argv.includes("--rehearse");
 const organization = process.argv.includes("--organization");
-const users = organization || process.argv.includes("--users");
+const audit = process.argv.includes("--audit");
+const users = audit || organization || process.argv.includes("--users");
 if (users) assert.ok(process.env.PYTHON_DOTENV_DISABLED === "1" && !process.argv.includes("--online"));
 const dashboard = rehearsal || process.argv.includes("--dashboard");
 if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && process.env.PYTHON_DOTENV_DISABLED === "1");
@@ -869,7 +870,7 @@ async function main() {
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve(organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
+  const evidence = path.resolve(audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
@@ -912,8 +913,9 @@ async function main() {
     await ready(web, base + "/api/auth/me", 401);
     browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
       args: rehearsal || users ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+    if (audit && dashboard) await verify(browser, path.resolve(root, batch), output, restart);
     if (users) return await require("./browser_users.cjs")({
-      browser, base, output, restart, adminPassword, organization, password, directory: path.resolve(root, batch),
+      browser, base, output, restart, adminPassword, organization, audit, password, directory: path.resolve(root, batch),
       step: value => { step = value; },
     });
     await verify(browser, path.resolve(root, batch), output, restart);
@@ -929,6 +931,6 @@ async function main() {
 main().catch((error) => {
   if (rehearsal) console.error(error.message.match(/net::ERR_[A-Z_]+/)?.[0] ?? "S14");
   // 作用：浏览器原始异常可能包含表单值，只输出失败阶段与代码位置。
-  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(organization|users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
+  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(audit|organization|users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
   process.exitCode = 1;
 });

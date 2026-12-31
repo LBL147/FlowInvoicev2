@@ -21,14 +21,17 @@ async def handle_access_error(request: Request, exc: HTTPException) -> Response:
     """记录拒绝和隐藏资源的 404，只使用路由模板，排除原件键、请求体和查询参数。"""
     route = request.scope.get("route")
     # 作用：错误口令、限速和撤销未知账号已在身份事务中记录。
-    if route and exc.status_code in (401, 403, 404) and not (
+    missing_comment = (route and route.path.endswith("/decide") and exc.status_code == 400
+                       and exc.detail == "存在未通过的合规检查项，批准前请填写审批意见（特批理由）")
+    if route and (exc.status_code in (401, 403, 404) or missing_comment) and not (
         (route.endpoint is login and exc.status_code == 401)
         or (route.endpoint is revoke_sessions and exc.status_code == 404)
     ):
         actor = getattr(request.state, "employee_id", "anonymous")
         await run_in_threadpool(
             request.app.state.container.storage.record_audit, int(time()), actor, "access",
-            route.path, "denied" if exc.status_code != 404 else "not_found", f"{request.method} {exc.status_code}",
+            route.path, "denied" if exc.status_code != 404 else "not_found",
+            "审批意见缺失" if missing_comment else f"{request.method} {exc.status_code}",
         )
     return await http_exception_handler(request, exc)
 
@@ -36,6 +39,8 @@ async def handle_access_error(request: Request, exc: HTTPException) -> Response:
 async def handle_validation_error(request: Request, exc: RequestValidationError) -> Response:
     """身份表单不回显校验失败的原始输入，保留业务接口的既有错误结构。"""
     # 作用：缺少字段等错误可能将整个请求体带入 FastAPI 默认 422 响应。
+    if request.url.path == "/api/admin/audit":
+        return JSONResponse({"detail": "请检查日期、工号和分页参数"}, status_code=422)
     if request.scope.get("endpoint") is login:
         exc = RequestValidationError([{"type": "value_error", "loc": ["body"], "msg": "登录参数无效"}])
     elif request.url.path.startswith(("/api/admin/", "/api/auth/password")):

@@ -252,6 +252,8 @@ class PgStorage(IdentityStorage):
                 conn.execute("LOCK TABLE auth_accounts IN SHARE ROW EXCLUSIVE MODE")
             yield lambda sql, params=(): conn.execute(sql.replace("?", "%s"), params)
 
+    audit_dialect = "postgres"
+
     # ================= 报销请求 =================
 
     def upsert_request(

@@ -48,6 +48,23 @@ export interface UserDirectory {
   managers: Candidate[];
 }
 export type UserFilters = Partial<Record<"employee_id" | "name" | "dept" | "status", string>>;
+export type AuditFilters = Partial<Record<"start" | "end" | "actor" | "target" | "action" | "result", string>>;
+export interface AuditEvent {
+  time: string | null;
+  actor: string | null;
+  target: string | null;
+  bill: string | null;
+  action: string;
+  result: string;
+  summary: string;
+  source: string;
+}
+export interface AuditList {
+  items: AuditEvent[];
+  total: number;
+  actions: Record<string, string>;
+  results: Record<string, string>;
+}
 
 export interface RevokeSessions {
   employee_id: string;

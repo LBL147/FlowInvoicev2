@@ -8,6 +8,7 @@ from langgraph.types import Command, interrupt
 
 from app.core.logging import get_logger, log_debug
 from app.core.state import ReimbursementState
+from app.shared.analytics import BUSINESS_TZ
 
 logger = get_logger("router_graph")
 
@@ -106,12 +107,11 @@ def build_router_graph(container):
             # 业务：人工复核与终审必须记录服务传入的真实工号，不能默认记到系统名下。
             "actor": decision["actor"],
             "comment": decision.get("comment", ""),
-            "time": datetime.now().isoformat(timespec="seconds"),
+            "time": datetime.now(BUSINESS_TZ).isoformat(timespec="seconds"),
         }
         records = list(state.get("approval_records", []))
         records.append(record)
-        # 拆表落库（docs/06 §5：approval_records 表为权威，与 state 历史并存供驾驶舱/审计查询）
-        container.storage.add_approval_record(state["request_id"], record)
+        # 业务：交由服务层随单据同事务落库，图执行失败不能留下独立的批准记录。
         return records
 
     def approve_node(state: dict) -> dict:

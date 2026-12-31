@@ -255,6 +255,19 @@ def retry_submission(container: Container, sub: dict) -> dict:
     return _submission_status(fresh or {})
 
 
+def _recover_decision(container: Container, request_id: str, state: dict) -> None:
+    """上次在图完成后、事务提交前中断时，只恢复确有实绩的最后一步。"""
+    records = state.get("approval_records") or []
+    row = container.storage.get_request(request_id)
+    if not records or len(records) <= len((row or {}).get("approval_records") or []):
+        return
+    # 业务：升级前图可能已单独写过实绩，不能因重试再写。禁用按现有指派推测经办人。
+    saved = container.storage.list_approval_records(request_id)
+    record = records[-1] if len(saved) == len(records) - 1 else None
+    container.storage.upsert_request(request_id, _clean_state(state), state["process_status"],
+                                     state["current_step"], record=record)
+
+
 def _authorize(container: Container, request_id: str, user: Principal, action: str, comment: str) -> dict:
     """在写锁内复查实时可见性、具体动作权限和本单指派。终态只允许原决策的精确重放。"""
     state = _live_state(container, request_id)
@@ -283,6 +296,7 @@ def decide(container: Container, request_id: str, action: str, comment: str, use
     config = {"configurable": {"thread_id": request_id}}
     with _lock:
         state = _authorize(container, request_id, user, action, comment)
+        _recover_decision(container, request_id, state)
         status = state.get("process_status")
         if status in TERMINAL_STATUSES:
             # 作用：上次已完成图执行但行尚未落库时，重放只补齐行与幂等台账。
@@ -304,6 +318,7 @@ def decide(container: Container, request_id: str, action: str, comment: str, use
             _clean_state(result),
             result.get("process_status", "in_review"),
             result.get("current_step", ""),
+            record=result["approval_records"][-1],
         )
         _release_invoice_on_terminal(container, request_id, result)
         _reserve_advance_on_terminal(container, result)
@@ -317,6 +332,7 @@ def pay(container: Container, request_id: str, comment: str, user: Principal) ->
     actor = user.employee_id
     with _lock:
         state = _authorize(container, request_id, user, "pay", comment)
+        _recover_decision(container, request_id, state)
         now = datetime.now(BUSINESS_TZ).isoformat(timespec="seconds")
         records = list(state.get("approval_records", []))
         record = {

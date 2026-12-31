@@ -139,6 +139,10 @@ class StorageProvider(ABC):
         """只记录服务端确定的操作信息。"""
 
     @abstractmethod
+    def query_audit(self, filters: dict, limit: int, offset: int) -> tuple[int, list[dict]]:
+        """同一快照中按时间倒序查询身份日志和业务实绩。"""
+
+    @abstractmethod
     def get_login_failures(self, login_key: str) -> dict | None:
         """读取本登录名最近的失败窗口。"""
 

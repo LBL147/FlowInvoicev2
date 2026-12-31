@@ -73,7 +73,9 @@ def test_user_lifecycle(directory):
     assert sign_in(restarted, target, third).get(ME).json()["dept"] == "销售部"
     with storage._identity_db() as execute:
         rows = [dict(r) for r in execute("SELECT * FROM auth_audit")]
-    changes = [(r["action"], r["actor"]) for r in rows if r["target"] == target and r["action"] != "login"]
+    changes = [(r["action"], r["actor"]) for r in rows
+               if r["target"] == target and r["action"] != "login" and r["result"] == "success"]
+    assert any(r["target"] == target and r["result"] == "denied" for r in rows)
     assert sorted(changes) == sorted([("user." + op, ADMIN_ID) for op in ("create", "edit", "reset", "disable", "enable")]
                                      + [("password.change", target)])
     assert not any(value in str(rows) for value in (first, second, third, demo, "argon2", "csrf", "token_digest"))

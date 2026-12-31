@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from time import time
 from uuid import uuid4
 
+from app.adapters.audit_query import query_events
 from app.adapters.base import StorageProvider
 
 # 作用：员工建表后追加身份表。两库均用 UTC 秒，避免本地时区和字符串比较差异。
@@ -50,6 +51,8 @@ CREATE TABLE IF NOT EXISTS auth_audit (
     result TEXT NOT NULL,
     summary TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_auth_audit_time ON auth_audit (occurred_at, event_id);
+CREATE INDEX IF NOT EXISTS idx_approval_audit ON approval_records (request_id, decision);
 """
 
 
@@ -183,6 +186,11 @@ class UserTransaction:
 
 class IdentityStorage(StorageProvider):
     """复用组织与会话 SQL，使 SQLite 和 PostgreSQL 的初始化、授权语义一致。"""
+
+    def query_audit(self, filters: dict, limit: int, offset: int) -> tuple[int, list[dict]]:
+        """查询只读，不为查看日志再写一条日志。"""
+        with self._identity_db() as execute:
+            return query_events(execute, self.audit_dialect, filters, limit, offset)
 
     @abstractmethod
     def _identity_db(self, *, write: bool = False):

@@ -23,6 +23,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   const [failed, setFailed] = useState(false);
 
   function reset(isExpired: boolean) {
+    history.replaceState(null, "");
     clearSession();
     setUser(null);
     setExpired(isExpired);

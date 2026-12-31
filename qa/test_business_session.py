@@ -448,6 +448,9 @@ def test_reimbursement_scope(client, server, api_batch):
     check_actions(["approve", "void"])
     assert client.post(path + "/decide", headers=leader, json={"action": "return"}).status_code == 403
     assert client.post(path + "/decide", headers=leader, json={"action": "approve"}).status_code == 400
+    from app.shared.audit import list_audit
+    denied = list_audit(storage, {"actor": "4001", "result": "denied"}, 1, 100)["items"]
+    assert any(r["summary"] == "审批意见缺失" for r in denied)
     assert len(storage.list_approval_records(rid)) == 1
     assert listed("?approver_id=4001")
     email, = client.get(path).json()["emails"]
@@ -678,6 +681,11 @@ def test_return_resubmit_void(client, server, api_batch):
         result = client.post(path + "/decide", headers=actor, json=body).raise_for_status().json()
         assert result["status"] == ("returned" if action == "return" else "voided")
         assert result["return_reason"]["message"] == comment and result["approval_records"][-1]["comment"] == comment
+        from app.shared.audit import list_audit
+        audit = list_audit(container.storage, {"action": action, "target": "1001"}, 1, 100)["items"]
+        matched = [r for r in audit if r["bill"] == rid]
+        assert len(matched) == 1 and matched[0]["source"] == "审批实绩" and comment not in str(matched)
+        assert matched[0]["actor"] == ("2001" if action == "return" else "4001")
         cashier = sign_in(client, server, "3001")
         assert client.post(path + "/pay", headers=cashier, json={}).status_code == 404
         assert container.storage.find_invoice("RETURN-VOID") is None
@@ -738,6 +746,10 @@ def test_payment_rollback(client, server, api_batch):
     rid = item["request_id"]
     path = "/api/requests/" + rid
     reviewer = sign_in(client, server, "2001")
+    before = storage.get_request(rid)
+    with patch.object(storage, "_insert_approval_record", side_effect=RuntimeError("审批中断")), pytest.raises(RuntimeError):
+        client.post(path + "/decide", headers=reviewer, json={"action": "approve"})
+    assert storage.get_request(rid) == before and not storage.list_approval_records(rid)
     assert client.post(path + "/decide", headers=reviewer, json={"action": "approve"}).json()["status"] == "approved"
     cashier = sign_in(client, server, "3001")
     insert = storage._insert_approval_record

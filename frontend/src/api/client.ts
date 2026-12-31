@@ -1,6 +1,8 @@
 // API 客户端 —— 封装 fetch，统一错误处理（后端 400/403/404 的中文 detail 直接抛给界面）
 import type {
   AdvanceApplication,
+  AuditFilters,
+  AuditList,
   AssistantReply,
   DashboardDetails,
   DashboardFilters,
@@ -76,6 +78,11 @@ export async function logout() {
 }
 
 const users = "/api/admin/users";
+export function listAudit(filters: AuditFilters, page: number, size: number) {
+  const params = new URLSearchParams({ page: String(page), size: String(size) });
+  for (const [key, value] of Object.entries(filters)) if (value?.trim()) params.set(key, value.trim());
+  return request<AuditList>("/api/admin/audit?" + params);
+}
 export function getOrganization() {
   return request<Organization>("/api/admin/organization");
 }

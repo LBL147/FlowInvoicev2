@@ -196,6 +196,8 @@ class SqliteStorage(IdentityStorage):
                 conn.execute("BEGIN IMMEDIATE")  # 作用：先取得写锁，再判断最后一位管理员及待办。
             yield conn.execute
 
+    audit_dialect = "sqlite"
+
     # ================= 报销请求 =================
 
     def upsert_request(

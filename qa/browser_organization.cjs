@@ -11,7 +11,7 @@ module.exports = async function verifyOrganization({
   const [review, leader, finance, owner] = ["专组复核", "专组终审", "专组财务", "专组员工"]
     .map(name => ({ name, id: secret().slice(0, 9), pw: secret() }));
   const dialog = modal(admin);
-  const tab = name => admin.getByRole("tab", { name, exact: true }).click();
+  const tab = name => menu(admin, name);
   const menu = (page, name) => page.getByRole("menuitem", { name, exact: true }).click();
   const cancel = () => button(dialog, "取消").click();
   const shot = async (page, file) => {
@@ -92,7 +92,7 @@ module.exports = async function verifyOrganization({
   await visible(text(admin, "管理组织、账号和会话"));
   await shot(admin, "03-matrix");
   checks.push("部门增改停、重复拒绝、检索、窄屏与权限矩阵");
-  await tab("员工管理");
+  await tab("用户管理");
   for (const [person, title] of [[review, "复核人"], [leader, "终审人"], [finance, "财务出纳"]]) {
     step("开户并授权 " + title);
     await create(person);
@@ -201,7 +201,7 @@ module.exports = async function verifyOrganization({
   await assign("财务付款人", "赵六 · 3001 · 财务部");
   await tab("部门管理");
   await nameDept("交付组", "项目组");
-  await tab("员工管理");
+  await tab("用户管理");
   await selectEmployee(owner.id);
   await transfer(owner, "销售部", "李四 · 2001");
   await employee.reload();
@@ -214,6 +214,13 @@ module.exports = async function verifyOrganization({
   assert.equal(await direct(employee, "/api/reimburse", {}), 403);
   await employee.getByText(/当前账号暂无可用业务权限/).waitFor({ timeout: 12000 });
   checks.push("部门改名与调岗后新单使用新链，已付历史逐字不变，原会话撤权后接口 403、无需刷新菜单自动更新");
+  const audit = await (await admin.request.get(base + "/api/admin/audit?size=100")).json();
+  for (const [target, action, summary] of [[leader.id, "assignment.change", "总经理指派变更"],
+    [finance.id, "assignment.change", "财务指派变更"], [owner.id, "user.edit", "部门 销售部，直属上级 2001"],
+    ["项目组", "department.rename", "部门改名为交付组"]]) {
+    assert.ok(audit.items.some(r => r.target === target && r.action === action && r.summary.includes(summary)));
+  }
+  checks.push("终审、财务指派及调岗、上级和部门改名审计");
   assert.deepEqual(errors, []);
   db.close();
   fs.writeFileSync(path.join(output, "checks.json"), JSON.stringify({

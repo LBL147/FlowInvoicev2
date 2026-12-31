@@ -1,13 +1,15 @@
 """员工档案、账号管理与本人改密的 HTTP 边界。"""
+from datetime import date
 from time import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import SESSION_COOKIE, CurrentUser, SessionInfo, get_admin
+from app.shared.audit import ACTIONS, RESULTS, list_audit
 from app.shared.users import UserConflict, UserService
 
 router = APIRouter(tags=["用户管理"])
@@ -57,10 +59,14 @@ class AccountStatus(BaseModel):
 
 
 async def handle_user_conflict(request: Request, exc: UserConflict):
-    """业务拒绝只记录路由模板，不保存未经验证的表单内容。"""
+    """仅记录已存在的目标工号，未知目标沿用路由模板。"""
+    storage = request.app.state.container.storage
+    target = request.path_params.get("target") or getattr(request.state, "audit_target", None)
+    if not target or not await run_in_threadpool(storage.get_employee, target):
+        target = request.scope["route"].path
     await run_in_threadpool(
         request.app.state.container.storage.record_audit, int(time()), request.state.employee_id,
-        "access", request.scope["route"].path, "denied", str(exc),
+        "access", target, "denied", str(exc),
     )
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
@@ -71,6 +77,35 @@ def user_service(request: Request) -> UserService:
 
 
 Service = Annotated[UserService, Depends(user_service)]
+
+
+class AuditQuery(BaseModel):
+    """只接受精确工号和封闭的操作、结果枚举。"""
+    model_config = ConfigDict(extra="forbid")
+    start: str | None = Field(None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    end: str | None = Field(None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    actor: EmployeeId | None = None
+    target: EmployeeId | None = None
+    action: str | None = None
+    result: str | None = None
+    page: int = Field(1, ge=1, le=10000000)
+    size: int = Field(20, ge=1, le=100)
+
+
+@router.get("/api/admin/audit", tags=["系统管理"])
+def audit(request: Request, admin: Admin, query: Annotated[AuditQuery, Query()]) -> dict:
+    """只读分页，同一字段不可多次传入。"""
+    try:
+        if (len(request.query_params.multi_items()) != len(request.query_params)
+                or query.action is not None and query.action not in ACTIONS
+                or query.result is not None and query.result not in RESULTS
+                or (date.fromisoformat(query.start) if query.start else date.min)
+                > (date.fromisoformat(query.end) if query.end else date.max)):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "请检查审计查询条件和日期范围") from None
+    return list_audit(request.app.state.container.storage, query.model_dump(exclude={"page", "size"}),
+                      query.page, query.size)
 
 
 class Department(BaseModel):
@@ -125,8 +160,9 @@ def change_role(target: EmployeeId, body: RoleChange, admin: Admin, service: Ser
 
 
 @router.put("/api/admin/assignments", status_code=204)
-def assign(body: Assignment, admin: Admin, service: Service) -> None:
+def assign(body: Assignment, admin: Admin, service: Service, request: Request) -> None:
     """调整实际终审或付款人员。"""
+    request.state.audit_target = body.employee_id
     service.assign(admin.employee_id, body.role, body.employee_id)
 
 
@@ -138,8 +174,9 @@ def list_users(admin: Admin, service: Service, employee_id: str = "", name: str 
 
 
 @router.post("/api/admin/users", status_code=204)
-def create_user(body: CreateUser, admin: Admin, service: Service) -> None:
+def create_user(body: CreateUser, admin: Admin, service: Service, request: Request) -> None:
     """建档与开户一次完成。"""
+    request.state.audit_target = body.employee_id
     service.manage(admin.employee_id, body.employee_id, "create", profile=body.model_dump(include=set(Profile.model_fields)),
                    password=body.password.get_secret_value())
 
