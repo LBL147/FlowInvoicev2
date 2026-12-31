@@ -5,9 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 
-module.exports = async function verifyUsers({ browser, base, output, restart, adminPassword, directory, step, organization, audit, password }) {
+module.exports = async function verifyUsers({ browser, base, output, restart, adminPassword, directory, step, organization, audit, password, delivery, upgrade }) {
   const secret = () => randomBytes(20).toString("hex");
-  const id = randomBytes(5).toString("hex");
+  const id = randomBytes(32).toString("hex");
   const first = secret(), second = secret(), third = secret(), opened = secret();
   const checks = [], errors = [];
   const button = (page, name) => page.getByRole("button", { name, exact: true })
@@ -22,12 +22,45 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
   const before = history();
   assert.ok(before.some(r => r.status === "paid"));
 
+  let restarting = false;
+  const outages = [];
+  const restartService = restart;
+  restart = async () => {
+    restarting = true;
+    try { return await restartService(); }
+    finally { restarting = false; }
+  };
   async function device() {
     const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: "zh-CN", reducedMotion: "reduce" });
     await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
     const page = await context.newPage();
     page.setDefaultTimeout(6500);
     page.on("pageerror", e => errors.push(e.name));
+    // 作用：浏览器会为预期的拒绝响应打印资源加载失败，网络状态另行核对，不保存异常正文。
+    function unexpected(code) {
+      errors.push(code);
+      console.error("browser event", code);
+    }
+    page.on("console", message => {
+      if (message.type() === "error" && !message.text().startsWith("Failed to load resource:")) unexpected("console");
+    });
+    // 作用：本地 API 重启时 Vite 可能对后台轮询返回 500。仅将该窗口内的 GET 单列。
+    function failed(request, code) {
+      const endpoint = new URL(request.url()).pathname;
+      if (restarting && request.method() === "GET" && endpoint.startsWith("/api/")) {
+        outages.push(code);
+        return;
+      }
+      unexpected(code);
+    }
+    page.on("response", r => {
+      if (r.status() >= 500 && !(audit && r.status() === 503 && new URL(r.url()).pathname === "/api/admin/audit"))
+        failed(r.request(), r.status());
+    });
+    page.on("requestfailed", r => {
+      const code = r.failure()?.errorText;
+      if (code !== "net::ERR_ABORTED") failed(r, /^net::ERR_[A-Z_]+$/.test(code) ? code : "network");
+    });
     await page.goto(base);
     return page;
   }
@@ -65,14 +98,14 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
     if (rejection) return visible(text(dialog, rejection));
     await dialog.waitFor({ state: "hidden" });
   }
-  async function add() {
+  async function add(employeeId = id, initial = first) {
     await button(admin, "新增员工").click();
     const dialog = modal(admin);
-    await field(dialog, "employee_id").fill(id);
+    await field(dialog, "employee_id").fill(employeeId);
     await field(dialog, "name").fill("测试员工");
     await choose(admin, dialog, "dept", "研发部");
     await choose(admin, dialog, "manager", "吴九 · 2003");
-    await setPassword(admin, first);
+    await setPassword(admin, initial);
   }
 
   step("管理员登录与权限菜单");
@@ -85,10 +118,10 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
     ["用户管理", "部门管理", "角色与权限", "审批指派", "审计日志"]);
   if (audit) return require("./browser_audit.cjs")({
     admin, employee, base, output, restart, step, password, errors, db, id, add, modal, button, visible, row,
-    text, device, login, choose, confirm,
+    text, device, login, choose, confirm, secret, outages,
   });
   if (organization) return require("./browser_organization.cjs")({
-    admin, employee, base, directory, output, restart, step, password, errors, db, before, history,
+    admin, employee, base, directory, output, restart, step, password, errors, outages, db, before, history, delivery, upgrade,
     button, field, modal, visible, row, text, device, login, choose, setPassword, confirm, secret,
   });
   checks.push("管理员仅系统管理");
@@ -183,6 +216,18 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
   await login(employee, id, third);
   checks.push("启用不复活旧会话，重新登录成功");
 
+  step("管理员从会话接口主动下线");
+  const csrf = (await (await admin.request.get(base + "/api/auth/me")).json()).csrf_token;
+  const revoked = await admin.request.post(base + "/api/admin/sessions/revoke", {
+    headers: { "X-CSRF-Token": csrf }, data: { employee_id: id },
+  });
+  assert.equal(revoked.status(), 200);
+  assert.equal((await revoked.json()).revoked, 1);
+  assert.equal((await employee.request.get(base + "/api/auth/me")).status(), 401);
+  await visible(button(employee, "登录"));
+  await login(employee, id, third);
+  checks.push("主动撤销会话后旧请求 401，页面自动卸载，重新登录正常");
+
   step("已有档案开通与移动端");
   await button(row("2002"), "开通账号").click();
   await choose(admin, modal(admin), "manager", "李四 · 2001");
@@ -211,11 +256,13 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
   await admin.keyboard.press("Escape");
   await modal(admin).waitFor({ state: "hidden" });
   await button(employee, "退出登录").click();
-  await login(employee, "2002", opened);
+  await login(await device(), "2002", opened);
   checks.push("第二次重启保留启用、原档开户可登录，窄屏无整页溢出，Esc 关闭");
 
   step("审计和历史比对");
   const rows = db.prepare("SELECT action, actor, target, result, summary FROM auth_audit").all();
+  assert.equal(rows.filter(r => r.action === "sessions.revoke" && r.actor === "9001" && r.target === id
+    && r.result === "success").length, 1);
   const changes = rows.filter(r => r.action.startsWith("user.") || r.action === "password.change");
   const expected = ["user.create", "user.edit", "password.change", "user.reset", "user.disable", "user.enable", "user.open"];
   assert.deepEqual(changes.map(r => r.action), expected);
@@ -227,7 +274,7 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
   assert.equal(errors.length, 0);
   checks.push("七次成功变更各一条脱敏审计，原单快照未变，页面无异常");
   fs.writeFileSync(path.join(output, "checks.json"), JSON.stringify({
-    batch: path.basename(directory), build: path.basename(process.argv[2]), chromium: browser.version(), checks, actions: expected,
+    batch: path.basename(directory), build: path.basename(process.argv[2]), chromium: browser.version(), checks, actions: expected, outages,
   }, null, 2));
   console.log("PASS", checks.length, "browser checks");
 };

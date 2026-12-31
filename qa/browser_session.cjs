@@ -14,7 +14,9 @@ delete env.DEEPSEEK_API_KEY;
 env.FLOWINVOICE_LLM_API_KEY = "";
 const assistant = process.argv.includes("--assistant");
 const rehearsal = process.argv.includes("--rehearse");
-const organization = process.argv.includes("--organization");
+const upgrade = process.argv.includes("--upgrade");
+const delivery = upgrade || process.argv.includes("--delivery");
+const organization = delivery || process.argv.includes("--organization");
 const audit = process.argv.includes("--audit");
 const users = audit || organization || process.argv.includes("--users");
 if (users) assert.ok(process.env.PYTHON_DOTENV_DISABLED === "1" && !process.argv.includes("--online"));
@@ -42,11 +44,11 @@ async function verify(browser, directory, output, restart) {
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8"));
   // 作用：从登录开始固定主案例尺寸，窄屏同时验证系统减少动效偏好。
   const viewport = narrow ? { width: 390, height: 844 } : wide ? { width: 1920, height: 1080 } : { width: 1366, height: 768 };
-  const context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
+  let context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
     ...(rehearsal ? { serviceWorkers: "block", recordVideo: { dir: output, size: viewport } } : {}) });
   if (rehearsal) await context.route("**/*", route =>
     new URL(route.request().url()).origin === base ? route.continue() : route.abort());
-  const page = await context.newPage();
+  let page = await context.newPage();
   page.setDefaultTimeout(9000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.name));
@@ -66,7 +68,7 @@ async function verify(browser, directory, output, restart) {
   const text = (value) => page.getByText(value, { exact: true }).first();
   const menu = (name) => page.getByRole("menuitem", { name, exact: true });
   const button = (name) => page.getByRole("button", { name });
-  const field = page.getByPlaceholder("请输入密码");
+  let field = page.getByPlaceholder("请输入密码");
   const shot = async (name, target = page) => {
     const passwordField = target.getByPlaceholder("请输入密码");
     if (await passwordField.count()) assert.ok(!(await passwordField.inputValue()));
@@ -90,14 +92,29 @@ async function verify(browser, directory, output, restart) {
   };
   // 业务：核对工作台实际发起的列表请求，避免在浏览器中先取全量再按角色隐藏。
   let homeQueries;
-  page.on("request", (request) => {
+  function trackHome(request) {
     const url = new URL(request.url());
     if (homeQueries && url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/auth/")) {
       homeQueries.add(url.pathname + url.search);
     }
-  });
+  }
+  page.on("request", trackHome);
+  let identity = "1001";
   async function login(id, menus, valid = true, stay = false) {
     step = "登录 " + id;
+    // 业务：整体验收不同身份不共享任何浏览器存储，仍要先完成真实退出。
+    if (audit && dashboard && identity !== id) {
+      await context.close();
+      context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference" });
+      await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+      page = await context.newPage();
+      page.setDefaultTimeout(9000);
+      page.on("pageerror", error => errors.push(error.name));
+      page.on("request", trackHome);
+      field = page.getByPlaceholder("请输入密码");
+      await checkStatus("/api/auth/me", 401, () => page.goto(base));
+      identity = id;
+    }
     const username = page.getByPlaceholder("请输入工号");
     await username.fill(id);
     await username.press("Tab");
@@ -146,6 +163,7 @@ async function verify(browser, directory, output, restart) {
       }
     }
     passed(id + " 工作台与权限菜单");
+    return page;
   }
   async function logout() {
     step = "退出";
@@ -860,17 +878,18 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = (organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
+  const name = (delivery ? "s16-07-" : organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
-  const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts", ...(dashboard ? ["--with-dashboard"] : [])],
+  const created = spawnSync(python, upgrade ? ["-m", "qa.delivery_upgrade", "paid", name] :
+    [...seed, "--batch", name, "--with-accounts", ...(dashboard ? ["--with-dashboard"] : [])],
     { env, windowsHide: true, input: password + "\n" });
   assert.equal(created.status, 0);
   const root = ".flowinvoice/batches";
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve(audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
+  const evidence = path.resolve(delivery ? "output/playwright/s16-07" : audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
@@ -882,7 +901,16 @@ async function main() {
       "import sys",
       "from app.shared.access import AccessService",
       "from app.adapters.storage import SqliteStorage",
-      "assert AccessService(SqliteStorage(sys.argv[1])).initialize_admin(input()) == 'created'",
+      "import secrets, sqlite3",
+      "service = AccessService(SqliteStorage(sys.argv[1]))",
+      "assert service.initialize_admin(input()) == 'created'",
+      ...(delivery ? [
+        "with sqlite3.connect(sys.argv[1]) as db:",
+        "    def accounts(): return db.execute('SELECT * FROM auth_accounts JOIN account_roles USING(employee_id) ORDER BY employee_id, role_code').fetchall()",
+        "    before = accounts()",
+        "    assert service.initialize_admin(secrets.token_hex(24)) == 'unchanged'",
+        "    assert accounts() == before",
+      ] : []),
     ].join("\n"), path.resolve(root, batch, "flowinvoice.db")], { env, windowsHide: true, input: adminPassword + "\n" });
     assert.equal(setup.status, 0);
   }
@@ -898,7 +926,9 @@ async function main() {
     assert.ok(api.kill());
     await stopped;
     api = start(blocked);
-    await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
+    // 作用：重启对账使用公开的本地就绪探针，避免匿名 me 的真实 401 增加一条拒绝审计。
+    if (delivery) await ready(api, "http://127.0.0.1:8000/openapi.json", 200);
+    else await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
     return { before, after: api.pid };
   }
   const host = ["--host", "127.0.0.1", "--port", "5173", "--strictPort"];
@@ -915,7 +945,7 @@ async function main() {
       args: rehearsal || users ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
     if (audit && dashboard) await verify(browser, path.resolve(root, batch), output, restart);
     if (users) return await require("./browser_users.cjs")({
-      browser, base, output, restart, adminPassword, organization, audit, password, directory: path.resolve(root, batch),
+      browser, base, output, restart, adminPassword, organization, audit, password, delivery, upgrade, directory: path.resolve(root, batch),
       step: value => { step = value; },
     });
     await verify(browser, path.resolve(root, batch), output, restart);

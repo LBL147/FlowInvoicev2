@@ -158,9 +158,11 @@ class AccessService:
         now = int(time())
         account = self.storage.get_account(username)
         target = account["employee_id"] if account else "unknown"
+        # 业务：旧日志以 unknown 表示未知用户。失败审计单独标识同名真实员工，不改变登录身份。
+        audit_target = "@employee:unknown" if account and target == "unknown" else target
         window = self.storage.get_login_failures(key)
         if window and window["failures"] >= LOGIN_FAILURE_LIMIT and window["blocked_until"] > now:
-            self.storage.record_audit(now, "anonymous", "login", target, "limited", "失败次数超限")
+            self.storage.record_audit(now, "anonymous", "login", audit_target, "limited", "失败次数超限")
             raise LoginLimited(window["blocked_until"] - now)
         try:
             valid = PASSWORD_HASHER.verify(account["password_hash"] if account else self._dummy_hash, password)
@@ -168,7 +170,7 @@ class AccessService:
             valid = False
         # 业务：禁用账号和口令错误对外表现一致。
         if not valid or not account or not account["enabled"]:
-            self.storage.fail_login(key, target, now, now + LOGIN_COOLDOWN)
+            self.storage.fail_login(key, audit_target, now, now + LOGIN_COOLDOWN)
             return None
         token = secrets.token_urlsafe(32)
         created = self.storage.create_session(

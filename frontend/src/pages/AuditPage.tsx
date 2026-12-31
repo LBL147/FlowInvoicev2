@@ -14,9 +14,9 @@ const options = (labels?: Record<string, string>) =>
   Object.entries(labels ?? {}).map(([value, label]) => ({ value, label }));
 
 function identity(value: string | null) {
-  if (value === "anonymous") return "未登录";
-  if (value === "local-cli") return "本地命令行";
-  return !value || value === "unknown" ? "未记录" : value;
+  if (value === "@anonymous") return "未登录";
+  if (value === "@local-cli") return "本地命令行";
+  return value || "未记录";
 }
 
 /** 筛选草稿与生效查询分开，分页沿用上次提交条件。 */

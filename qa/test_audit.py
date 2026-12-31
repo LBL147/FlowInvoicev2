@@ -95,9 +95,30 @@ def test_identity_and_organization(directory):
     assert not any(s in str(rows) for s in (pw, first, second, third, admin.headers["X-CSRF-Token"], "argon2"))
 
 
+def test_employee_and_system_identities(directory):
+    """工号允许英文。匿名登录失败和初始化命令不应归入同名员工的工号筛选。"""
+    app, admin, _, _ = directory
+    password = secrets.token_urlsafe(24)
+    assert login(TestClient(app), password, secrets.token_hex(12)).status_code == 401
+    for employee in ("anonymous", "local-cli", "unknown"):
+        assert admin.post(USERS, json=dict(PROFILE, employee_id=employee, password=password)).status_code == 204
+        sign_in(app, employee, password)
+        events = query(admin, actor=employee)["items"]
+        assert [(r["action"], r["result"]) for r in events] == [("login", "success")]
+        assert sorted(r["action"] for r in query(admin, target=employee)["items"]) == ["login", "user.create"]
+    assert query(admin, action="login", result="failed")["items"][0]["target"] is None
+    assert login(TestClient(app), secrets.token_urlsafe(24), "unknown").status_code == 401
+    failed = query(admin, action="login", target="unknown", result="failed")["items"]
+    assert len(failed) == 1 and failed[0]["actor"] == "@anonymous"
+    assert query(admin, action="admin.init")["items"][0]["actor"] == "@local-cli"
+
+
 def verify_paging(storage):
     """SQLite 和离线 PgStorage 共用跨日、同秒与来源核验。"""
     midnight = int(datetime(2026, 8, 2, tzinfo=BUSINESS_TZ).timestamp())
+    # 业务：未登录访问不能命中同名员工的工号，两个存储适配器共用同一判别规则。
+    storage.record_audit(midnight - 2 * 86400, "anonymous", "access", "/api/admin/users", "denied", "GET 401")
+    assert list_audit(storage, {"actor": "anonymous", "action": "access"}, 1, 10)["total"] == 0
     for i in range(43):
         storage.record_audit(midnight, "9001", "role.grant", f"Q{i}", "success", "授予复核人")
     for delta in (-1, 86399, 86400):

@@ -30,10 +30,19 @@ def query_events(execute, dialect: str, filters: dict, limit: int, offset: int) 
             predicates.append(condition)
             values.append(filters[key])
     where = " AND ".join(predicates) or "1=1"
+    # 业务：按事件语义区分系统身份和同名工号。在筛选和分页前分开，不能用当前员工表猜历史身份。
     # 作用：总数和页数据共用一次语句快照。来源和原始主键解决同秒并列，不依赖插入顺序。
     sql = f"""
         WITH events AS (
-            SELECT occurred_at AS stamp, 'auth' AS source, event_id AS seq, actor, target,
+            SELECT occurred_at AS stamp, 'auth' AS source, event_id AS seq,
+                   CASE WHEN action = 'admin.init' AND actor = 'local-cli' THEN '@local-cli'
+                        WHEN actor = 'anonymous' AND ((action = 'login' AND result <> 'success')
+                             OR (action = 'access' AND substr(summary, length(summary) - 3) = ' 401')) THEN '@anonymous'
+                        ELSE actor END AS actor,
+                   CASE WHEN target = 'unknown' AND action IN ('login','sessions.revoke')
+                             AND result IN ('failed','limited') AND summary <> '账号状态已变更' THEN NULL
+                        WHEN target = '@employee:unknown' AND action = 'login' THEN 'unknown'
+                        ELSE target END AS target,
                    action, result, summary, NULL AS bill
               FROM auth_audit
             UNION ALL
@@ -56,7 +65,7 @@ def query_events(execute, dialect: str, filters: dict, limit: int, offset: int) 
         ), matches AS (SELECT * FROM events WHERE {where}),
         page AS (SELECT * FROM matches ORDER BY stamp DESC NULLS LAST, source, seq DESC LIMIT ? OFFSET ?)
         SELECT totals.total, page.stamp, page.source, page.action, page.result, page.summary, page.bill,
-               CASE WHEN page.actor IN ('anonymous','local-cli','system') THEN page.actor ELSE op.id END AS actor,
+               CASE WHEN page.actor IN ('@anonymous','@local-cli','system') THEN page.actor ELSE op.id END AS actor,
                CASE WHEN page.action IN ('department.create','department.rename','department.disable')
                           OR (page.action = 'access' AND substr(page.target,1,1) = '/') THEN page.target
                     ELSE obj.id END AS target

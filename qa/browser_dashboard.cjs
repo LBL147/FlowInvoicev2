@@ -1,10 +1,10 @@
-// D01：同一页面换人，核对真实审批、付款、台账和看板。只保存模拟业务字段。
+// D01：按当前身份核对真实审批、付款、台账和看板。只保存模拟业务字段。
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
 
 module.exports = async function dashboard({
-  page, directory, manifest, results, login, logout, employee, menu, text, button,
+  page, directory, manifest, results, login: signIn, logout, employee, menu, text, button,
   checkStatus, shot, passed, get, submit, selectAdvance, stage, closeResult, show,
 }) {
   const { app_id, baseline, dashboard_samples: samples, history_request_id: history } = manifest;
@@ -13,8 +13,8 @@ module.exports = async function dashboard({
   const money = value => "¥" + Number(value).toLocaleString("en-US", { minimumFractionDigits: 2 });
   const cents = value => Number(value.replace(".", ""));
   const sum = rows => rows.reduce((total, row) => total + cents(row.amount), 0);
-  const rows = page.locator(".dashboard-details .ant-table-row");
-  const cards = page.locator(".dashboard-metric strong");
+  const login = async (...args) => { page = await signIn(...args); };
+  const rows = () => page.locator(".dashboard-details .ant-table-row");
   const overview = "/api/dashboard/overview";
   const details = "/api/dashboard/details";
   const home = () => button("财务看板").click();
@@ -49,9 +49,9 @@ module.exports = async function dashboard({
     await summary.filter({ hasText: "共 " + data.total + " 单" }).filter({ hasText: money(total) }).waitFor();
     if (!ids.length) await text("当前条件下暂无单据").waitFor();
     for (const item of data.items) {
-      await rows.filter({ hasText: item.request_id }).filter({ hasText: money(item.amount) }).waitFor();
+      await rows().filter({ hasText: item.request_id }).filter({ hasText: money(item.amount) }).waitFor();
     }
-    assert.equal(await rows.count(), ids.length);
+    assert.equal(await rows().count(), ids.length);
     return data;
   }
   async function view(action, filters, total, ids) {
@@ -66,6 +66,7 @@ module.exports = async function dashboard({
     assert.equal(data.trend.length, 6);
     assert.deepEqual(data.trend.at(-1), { month: expected.month, amount: total });
     const { in_review, approved, needs_comment } = data.metrics;
+    const cards = page.locator(".dashboard-metric strong");
     assert.deepEqual(await cards.allTextContents(), [money(in_review), money(approved), money(total), needs_comment + " 单"]);
     await page.locator(".dashboard-chart svg").first().waitFor();
     const trend = await page.locator(".dashboard-chart").first().getAttribute("aria-label");
@@ -107,6 +108,21 @@ module.exports = async function dashboard({
       Math.abs(sum(pending.items) - cents(metrics.approved)), Math.abs(sum(data.overview.categories) - cents(metrics.paid)),
       Math.abs((budget.reserved + budget.remaining - 1800) * 100));
     assert.equal(delta, 0);
+    // 业务：每一阶段实查落库金额和执行人，不能用最终余额反推中间状态。
+    const db = new (require("node:sqlite").DatabaseSync)(path.join(directory, "flowinvoice.db"), { readOnly: true });
+    try {
+      const rid = results.request_id;
+      const entries = db.prepare("SELECT amount FROM advance_reservations WHERE app_id=?").all(app_id);
+      assert.deepEqual(entries.map(r => r.amount), budget.reserved ? [2000] : []);
+      if (rid) {
+        const { status, state_json } = db.prepare("SELECT status, state_json FROM requests WHERE request_id=?").get(rid);
+        assert.equal(status, paid ? "paid" : approved ? "approved" : "in_review");
+        const records = db.prepare("SELECT actor, decision FROM approval_records WHERE request_id=? ORDER BY id").all(rid);
+        const expected = [["2001", "approve"], ["4001", "approve"], ["3001", "pay"]];
+        assert.deepEqual(records.map(r => [r.actor, r.decision]), expected.slice(0, results.stages.length - 1));
+        assert.equal(JSON.parse(state_json).payment?.actor, paid ? "3001" : undefined);
+      }
+    } finally { db.close(); }
     results.stages.push({ name, ...budget, ...data, pending, difference_cents: delta });
     passed(name + " 同范围四卡、六个月、分类、全量已付与待付、预算一致");
   }
@@ -319,7 +335,7 @@ module.exports = async function dashboard({
   await view(home, {}, "4260.00", [id, history, cross.request_id].sort().reverse());
   await snapshot("11-paid", refresh, budget, false, false, true);
   stage("已付原单");
-  const detail = await (await checkStatus(mainPath(), 200, () => rows.getByText(id).click())).json();
+  const detail = await (await checkStatus(mainPath(), 200, () => rows().getByText(id).click())).json();
   assert.equal(detail.status, "paid");
   const dialog = page.getByRole("dialog");
   await dialog.locator(".detail-heading").filter({ hasText: id }).filter({ hasText: "已打款" }).waitFor();
@@ -365,7 +381,7 @@ module.exports = async function dashboard({
   await shot("16-scrolled");
   await scroller.evaluate(el => { el.scrollLeft = 0; });
   await shot("16-narrow-table");
-  await rows.getByText(id).click();
+  await rows().getByText(id).click();
   await dialog.locator(".detail-heading").filter({ hasText: id }).waitFor();
   await shot("17-narrow-original");
   await page.keyboard.press("Escape");
@@ -433,7 +449,7 @@ module.exports = async function dashboard({
     await page.route("**" + endpoint + "*", route => route.abort(), { times: 1 });
     await refresh();
     await button("重试").waitFor();
-    assert.equal(await rows.count(), 0);
+    assert.equal(await rows().count(), 0);
     await shot("23-error-" + index);
     await table(() => button("重试").click(), { total: 0, month: emptyMonth, ...travel }, "0.00", []);
   }

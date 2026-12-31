@@ -89,7 +89,7 @@ def _project(row: dict) -> dict:
     return {
         "time": datetime.fromtimestamp(stamp, BUSINESS_TZ).strftime("%Y-%m-%d %H:%M:%S")
         if stamp is not None and -62135596800 <= stamp < 253402272000 else None,
-        "actor": actor if isinstance(actor, str) and re.fullmatch(_ID, actor) else None,
+        "actor": actor if actor in ("@anonymous", "@local-cli") or isinstance(actor, str) and re.fullmatch(_ID, actor) else None,
         "target": target, "source": source, "summary": _summary(row),
         "action": action if action in ACTIONS else "unknown",
         "result": row["result"] if row["result"] in RESULTS else "unknown",

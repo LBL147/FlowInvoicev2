@@ -5,7 +5,7 @@ const path = require("node:path");
 
 module.exports = async function verifyAudit({
   admin, employee, base, output, restart, step, password, errors, db, id, add, modal, button, visible, row,
-  text, device, login, choose, confirm,
+  text, device, login, choose, confirm, secret, outages,
 }) {
   const checks = [];
   const endpoint = "/api/admin/audit";
@@ -219,7 +219,25 @@ module.exports = async function verifyAudit({
   await visible(text(admin, "暂无审计记录"));
   await load(() => button(admin, "刷新").click());
   checks.push("加载态、延迟响应未覆盖新结果，空集合显示及真实刷新恢复");
+  step("同名工号与匿名事件隔离");
+  await menu(admin, "用户管理").click();
+  const initial = secret();
+  await add("anonymous", initial);
+  await confirm(admin, "新增员工");
+  const named = await device();
+  await login(named, "anonymous", secret(), false);
+  await login(named, "anonymous", initial);
+  await load(() => menu(admin, "审计日志").click());
+  await field("actor").fill("anonymous");
+  const selected = await load(query);
+  assert.equal(selected.total, 1);
+  assert.deepEqual([selected.items[0].action, selected.items[0].result], ["login", "success"]);
+  await visible(rows.locator("td.audit-person").first().getByText("anonymous", { exact: true }));
+  assert.equal(db.prepare("SELECT count(*) AS n FROM auth_audit WHERE actor='anonymous' AND result='success'").get().n, 1);
+  await shot("identity");
+  checks.push("同名员工登录显示真实工号，精确检索不混入匿名失败");
   assert.deepEqual(errors, []);
+  fs.writeFileSync(path.join(output, "restart.json"), JSON.stringify({ outages }), { flag: "wx" });
   fs.writeFileSync(path.join(output, "audit.json"), JSON.stringify(checks, null, 2), { flag: "wx" });
   db.close();
   console.log("PASS", checks.length, "audit browser checks");
