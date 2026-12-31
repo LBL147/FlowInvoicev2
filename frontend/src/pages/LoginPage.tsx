@@ -7,11 +7,12 @@ import type { SessionInfo } from "../api/types";
 
 interface LoginProps {
   expired: boolean;
+  notice: string;
   onLogin: (user: SessionInfo) => void;
 }
 
 /** 预置账号登录。凭据只用于本次请求，失败时保留账号并清空口令。 */
-export function LoginPage({ expired, onLogin }: LoginProps) {
+export function LoginPage({ expired, notice, onLogin }: LoginProps) {
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -47,6 +48,7 @@ export function LoginPage({ expired, onLogin }: LoginProps) {
       <section className="login-form">
         <h2>账号登录</h2>
         <p>请使用企业工号和密码登录</p>
+        {notice && !error && <Alert type="success" showIcon style={{ marginBottom: 16 }} message={notice} />}
         {(error || expired) && (
           <Alert type={error ? "error" : "warning"} showIcon style={{ marginBottom: 16 }}
             message={error || "登录已失效，请重新登录"} />

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
+from qa.org_changes import edit_employee
 from scripts.seed_demo import BATCHES, ROOT, configure_demo
 
 OVERVIEW = "/api/dashboard/overview"
@@ -179,16 +180,46 @@ def check_dashboard(directory, password):
         assert baseline["overview"] == {**manifest["baseline"], "as_of": baseline["overview"]["as_of"]}
 
         files = [("files", (t["file"], (directory / "tickets" / t["file"]).read_bytes())) for t in manifest["tickets"]]
-        detail = client.post("/api/reimburse", headers=login("1001"), files=files,
+        owner = login("1001")
+        detail = client.post("/api/reimburse", headers=owner, files=files,
                              data={"mode": "advance", "app_id": manifest["app_id"]}).raise_for_status().json()
         rid = detail["request_id"]
         path = "/api/requests/" + rid
         assert detail["total_amount"] == 2000 and len(detail["tickets"]) == 3 and len(detail["rejected"]) == 1
         assert to_money(detail["rejected"][0]["amount"]) == 260 and detail["risk_report"]["review_count"] == 2
         report.update(request_id=rid, accepted=3, rejected=1, review_count=2)
+        # 业务：同一单的住宿超限和预算超额各有条款，不能把两项相加扣款。
+        query = {"request_id": rid, "online": False}
+        risk = client.post("/api/assistant/finance", headers=owner, json={
+            **query, "scope": "request", "question": "异常原因",
+        }).raise_for_status().json()
+        assert risk["mode"] == "rules"
+        clauses = {c["ref"]: c for c in risk["citations"] if c["kind"] == "clause"}
+        assert set(clauses) == {"差旅费:3.2 住宿费限额", "差旅演示补充条款:累计预算与特批"}
+        # 作用：用独立的中文预期核验两条 API 的来源、展示标题和正文，防止文件名乱码被原样透传。
+        for question, ref, excerpt, amount in (
+            ("住宿超多少？", "差旅费:3.2 住宿费限额", "普通员工不超过 300 元/晚", "150.00"),
+            ("预算超多少？", "差旅演示补充条款:累计预算与特批", "超过申请预估金额时须批注", "200.00"),
+        ):
+            answer = client.post("/api/assistant/ask", headers=owner,
+                                 json={**query, "question": question}).raise_for_status().json()
+            citation, = [c for c in answer["citations"] if c["kind"] == "clause"]
+            assert citation == clauses[ref] and citation["label"] == ref and excerpt in citation["excerpt"]
+            assert answer["mode"] == "rules" and ref in answer["answer"]
+            assert f"超额 {amount} 元" in answer["answer"] and answer["answer"] in risk["answer"]
+        report["assistant_clauses"] = sorted(clauses)
         snapshot("提交", "2000.00", "0.00", "2260.00", 0)
         for employee, stage, repeat in (("2001", "复核", 403), ("4001", "终审", 200), ("3001", "模拟付款", 403)):
             headers = login(employee)
+            if employee == "2001":
+                # 业务：复核人从审核总结和待办通知看到的政策来源均须能读出原中文标题。
+                review = get(path)
+                refs = {hit["clause_id"] for hit in review["policy_basis"] if hit["source"] == "差旅费"}
+                expected = {"差旅费:3.1 城市间交通费标准", "差旅费:3.5 报销管理"}
+                assert expected <= refs
+                for ref in expected:
+                    assert ref in review["summary"] and any(ref in m["content"] for m in review["messages"])
+                report["review_clauses"] = sorted(expected)
             paying = employee == "3001"
             endpoint = path + ("/pay" if paying else "/decide")
             body = {"comment": stage + "核对通过"}
@@ -205,9 +236,11 @@ def check_dashboard(directory, password):
         records = storage.list_approval_records(rid)
         report["actions"] = [[r["actor"], r["decision"]] for r in records]
         assert report["actions"] == [["2001", "approve"], ["4001", "approve"], ["3001", "pay"]]
+        # 作用：末次 snapshot 已切回申请人，核对本人所见的付款结果。
+        assert get(path)["status"] == "paid"
         login("3001")
         # 业务：员工调岗后按提交时的部门核对，原单归属与财务分类都不能漂移。
-        with patch.dict(app.state.container.users.get_employee("1001"), dept="研发部"):
+        with edit_employee(storage, "1001", dept="研发部"):
             sales = reconcile(dept="销售部", expense_group="travel")
         assert {r["request_id"] for r in sales["details"]["paid"]["items"]} == {rid, manifest["history_request_id"]}
         assert {r["invoice_type"]: r["amount"] for r in sales["overview"]["categories"]} == {

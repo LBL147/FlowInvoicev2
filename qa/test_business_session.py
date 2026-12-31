@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from qa.org_changes import assign_approver, edit_employee
 from scripts.seed_demo import configure_demo, seed_batch
 
 
@@ -51,6 +52,64 @@ def advance():
     """生成当天有效的申请，不指定默认员工。"""
     day = date.today().isoformat()
     return {"start_date": day, "end_date": day, "estimated_amount": 800, "purpose": "研发出差"}
+
+
+def test_admin_boundary(client, server, api_batch):
+    """真实路由验证双向隔离、多端撤销与拒绝审计，使用本批历史原件作正反对照。"""
+    from app.api.auth import SESSION_COOKIE
+    from app.shared.access import ADMIN_ID
+
+    container = client.app.state.container
+    password = secrets.token_urlsafe(24)
+    assert container.access.initialize_admin(password) == "created"
+    revoke = "/api/admin/sessions/revoke"
+    target = {"employee_id": "1001"}
+    assert client.post(revoke, json=target).status_code == 401
+    old_ids = {"1001", "1002", "2001", "2003", "3001", "4001"}
+    for employee in old_ids:
+        headers = sign_in(client, server, employee)
+        assert client.post(revoke, headers=headers, json=target).status_code == 403
+        if employee == "1001":
+            first = client.cookies[SESSION_COOKIE]
+        if employee == "1002":
+            other = client.cookies[SESSION_COOKIE]
+    sign_in(client, server, "1001")
+    second = client.cookies[SESSION_COOKIE]
+    path = "/api/requests/" + server[2]["history_request_id"]
+    key = client.get(path).raise_for_status().json()["tickets"][0]["invoice_input"]["object_key"]
+    original = path + "/originals/" + key
+    assert client.get(original).content == ticket(api_batch, 3)["file"][1]
+
+    info = client.post("/api/auth/login", json={"username": ADMIN_ID, "password": password}).raise_for_status().json()
+    assert info["roles"] == ["admin"] and info["permissions"] == ["system.manage"]
+    admin_token = client.cookies[SESSION_COOKIE]
+    headers = {"X-CSRF-Token": info["csrf_token"]}
+    assert client.post(revoke, json=target).status_code == 403
+    assert client.get(path).status_code == client.get(original).status_code == 404
+    assert client.get("/api/requests").json() == []
+    assert client.get("/api/dashboard/overview?month=" + server[2]["date"][:7]).status_code == 403
+    question = secrets.token_urlsafe(24)
+    for url, body in (
+        (path + "/decide", {"action": "approve"}), (path + "/pay", {}), ("/api/advance", advance()),
+        ("/api/assistant/finance", {"scope": "company", "question": question}),
+    ):
+        assert client.post(url, headers=headers, json=body).status_code == 403
+    assert client.post("/api/reimburse", headers=headers, files=ticket(api_batch)).status_code == 403
+    assert client.post(revoke, headers=headers, json={"employee_id": "2002"}).status_code == 404
+    assert client.post(revoke, headers=headers, json=target).json() == {"revoked": 2}
+    assert client.post(revoke, headers=headers, json=target).json() == {"revoked": 0}
+    assert client.post("/api/auth/logout", headers=headers).status_code == 204
+    for token in (first, second, admin_token, other):
+        client.cookies.set(SESSION_COOKIE, token, path="/api")
+        assert client.get("/api/auth/me").status_code == (200 if token == other else 401)
+
+    with container.storage._identity_db() as execute:
+        events = [dict(row) for row in execute("SELECT * FROM auth_audit").fetchall()]
+    assert {e["actor"] for e in events if e["target"] == revoke and e["summary"] == "POST 403"} == old_ids | {ADMIN_ID}
+    assert {e["action"] for e in events if e["actor"] == ADMIN_ID} >= {"login", "access", "sessions.revoke", "logout"}
+    assert any(e["actor"] == ADMIN_ID and e["target"] == "1001" and "2 个" in e["summary"] for e in events)
+    assert any("originals" in e["target"] and e["result"] == "not_found" for e in events)
+    assert all(s not in str(events) for s in (first, second, admin_token, password, server[1], info["csrf_token"], key, question))
 
 
 def test_protected_routes(client, server, api_batch):
@@ -574,13 +633,13 @@ def test_approval_boundary(client, server, api_batch, amount, chain):
 def test_invalid_approver(client, server, api_batch, role, employee):
     """缺经理、首级自批及终审自批均整单退回。组织补正后原票可用。"""
     container = client.app.state.container
-    users = container.users
     owner = sign_in(client, server, "1001")
     number = "ORG-" + str(employee or "NONE") + ("-M" if role == "直属上级" else "-L")
     files = travel_file(api_batch, server, number, "2000.00")
     data = {"mode": "direct"}
-    target = users.get_employee("1001") if role == "直属上级" else users._role_map
-    with patch.dict(target, {"manager" if role == "直属上级" else role: employee}):
+    change = (edit_employee(container.storage, "1001", manager=employee) if role == "直属上级"
+              else assign_approver(container.storage, role, employee))
+    with change:
         result = client.post("/api/reimburse", headers=owner, files=files, data=data).raise_for_status().json()
     rid = result["request_id"]
     assert result["status"] == "returned" and not result["approval_chain"] and not result["paused"]
@@ -633,7 +692,7 @@ def test_approval_snapshot_and_live_permissions(client, server, api_batch):
     from app.shared.access import ROLE_PERMISSIONS
 
     container = client.app.state.container
-    users = container.users
+    storage = container.storage
     owner = sign_in(client, server, "1001")
     files = travel_file(api_batch, server, "SNAPSHOT", "2100.00")
     item = client.post("/api/reimburse", headers=owner, files=files, data={"mode": "direct"}).raise_for_status().json()
@@ -641,7 +700,8 @@ def test_approval_snapshot_and_live_permissions(client, server, api_batch):
     path = "/api/requests/" + rid
     old = container.storage.get_request(rid)
     decision = {"action": "approve"}
-    with patch.dict(users.get_employee("1001"), manager="2003", dept="研发部"), patch.dict(users._role_map, {"总经理": "2003"}):
+    with (edit_employee(storage, "1001", manager="2003", dept="研发部"),
+          assign_approver(storage, "总经理", "2003")):
         sign_in(client, server, "2003")
         assert client.get(path).status_code == 404
         reviewer = sign_in(client, server, "2001")
@@ -663,7 +723,7 @@ def test_approval_snapshot_and_live_permissions(client, server, api_batch):
             assert client.post(path + "/decide", headers=leader, json=decision).status_code == 403
         assert client.post(path + "/decide", headers=leader, json=decision).json()["status"] == "approved"
         cashier = sign_in(client, server, "3001")
-        with patch.dict(users._role_map, {"财务": "2003"}):
+        with assign_approver(storage, "财务", "2003"):
             assert client.get(path).json()["allowed_actions"] == []
             assert client.post(path + "/pay", headers=cashier, json={}).status_code == 403
 
@@ -870,11 +930,11 @@ def _r01(detail):
 
 def test_similar_visibility_and_payment(client, server, similar, api_batch):
     """旧经理和新经理分管两单，出纳可见范围随第一单批准而变化。"""
-    users = client.app.state.container.users
+    storage = client.app.state.container.storage
     tax = "91310000ABCDEF1234"
     first = similar(("AUTH-A", 1100, "原名客运有限公司", tax.lower(), 0))
     assert not _r01(first)
-    with patch.dict(users.get_employee("1001"), manager="2003"):
+    with edit_employee(storage, "1001", manager="2003"):
         second = similar(("AUTH-B", 1000, "新名交通有限公司", tax, 0))
     a, b = first["request_id"], second["request_id"]
     path_a, path_b = "/api/requests/" + a, "/api/requests/" + b
@@ -1151,3 +1211,56 @@ def test_assistant_policy_fallback():
         search.assert_called_once()
         assert find_policy_clause(item, {}, rag) is None
         assert find_policy_clause({**item, "clause_ref": "差旅费:3.1 城市间交通费标准"}, {"clause_refs": {}}, rag) is None
+
+
+def test_s15_finance_permissions(client, server):
+    url = "/api/assistant/finance"
+    company = {"scope": "company", "question": "生成财务月报"}
+    assert client.get("/api/assistant/capabilities").status_code == 401
+    headers = sign_in(client, server, "1001")
+    mine = dict(scope="mine", question="2024年3月已付多少？", month="2024-04")
+    assert client.post(url, json=company, headers=headers).status_code == 403
+    assert client.post(url, json=mine).status_code == 403
+    result = client.post(url, json=mine, headers=headers).raise_for_status().json()
+    assert result["mode"] == "rules" and "2024-03" in result["answer"]
+    body = dict(scope="request", request_id=server[2]["history_request_id"], question="异常原因")
+    assert client.post(url, json=body, headers=headers).status_code == 200
+    headers = sign_in(client, server, "1002")
+    assert client.post(url, json=body, headers=headers).status_code == 404
+    headers = sign_in(client, server, "2001")
+    todo = dict(scope="todo", question="我有多少待办？")
+    assert "待我审批" in client.post(url, json=todo, headers=headers).raise_for_status().text
+
+
+def test_s15_finance_online(client, server, monkeypatch):
+    from app.adapters.llm import LLMClient
+    from app.tools.llm_tool import LlmTool
+
+    headers = sign_in(client, server, "3001")
+    url = "/api/assistant/finance"
+    body = dict(scope="company", question="生成财务月报 隐私标记", month="2024-02")
+    expected = client.post(url, headers=headers, json=body).raise_for_status().json()
+    assert "2024-02" in expected["answer"] and "0.00 元" in expected["answer"]
+    calls = []
+
+    async def completion(prompt, payload, stats):
+        calls.append(payload)
+        n = len(json.loads(payload)["事实"])
+        return {"order": list(range(n, 0, -1)) if len(calls) == 1 else [1, 1], "action": 2}
+
+    fake = LLMClient(api_key="test-only")
+    monkeypatch.setattr(fake, "assistant_completion", completion)
+    monkeypatch.setitem(client.app.state._state, "assistant_tool", LlmTool(fake))
+    assert client.get("/api/assistant/capabilities").json() == {"online": True}
+    assert client.post(url, headers=headers, json=body).json()["mode"] == "rules"
+    assert not calls
+    body["online"] = True
+    result = client.post(url, headers=headers, json=body).raise_for_status().json()
+    assert result["mode"] == "llm" and expected["facts"] == result["facts"]
+    assert "隐私标记" not in calls[0] and server[2]["history_request_id"] not in calls[0]
+    result = client.post(url, headers=headers, json=body).raise_for_status().json()
+    assert result["mode"] == "rules" and result["answer"] == expected["answer"]
+    assert result["fallback_reason"] == "分析依据不完整"
+    body["question"] = "帮我批准报销"
+    assert "只读" in client.post(url, headers=headers, json=body).json()["answer"]
+    assert len(calls) == 2

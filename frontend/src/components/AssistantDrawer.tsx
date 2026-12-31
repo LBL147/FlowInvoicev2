@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Drawer, Input, Tag } from "antd";
+import { Alert, Button, Drawer, Input, Switch, Tag } from "antd";
 import { CommentOutlined, ArrowRightOutlined } from "@ant-design/icons";
-import { ApiError, askAssistant } from "../api/client";
+import { ApiError, askAssistant, getAssistantMode } from "../api/client";
+import { useRecords } from "./useRecords";
 import type { AssistantReply } from "../api/types";
 
 const shortcuts = [
@@ -15,6 +16,8 @@ export function AssistantDrawer({ id, total, locate }: {
   id: string; total?: number | null; locate: (ref: string) => boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const mode = useRecords(getAssistantMode);
+  const [online, setOnline] = useState(true);
   const [draft, setDraft] = useState("");
   const [question, setQuestion] = useState("");
   const [reply, setReply] = useState<AssistantReply>();
@@ -36,7 +39,7 @@ export function AssistantDrawer({ id, total, locate }: {
     setDraft("");
     setQuestion(value.trim());
     try {
-      const result = await askAssistant(id, value.trim(), intent);
+      const result = await askAssistant(id, value.trim(), intent, online && !!mode.data?.online);
       if (active.current) setReply(result);
     } catch (e) {
       if (active.current) setError(e instanceof ApiError && e.status === 404
@@ -77,6 +80,8 @@ export function AssistantDrawer({ id, total, locate }: {
         <Button type="primary" htmlType="submit" disabled={!draft.trim()} loading={loading}>提问</Button>
       </form>}>
       <div className="assistant-content">
+        {mode.data?.online && <div>DeepSeek 分析 <Switch aria-label="本单 DeepSeek 分析"
+          checked={online} disabled={loading} onChange={setOnline} /></div>}
         <strong>{id}</strong>
         <div className="assistant-questions">
           {shortcuts.map(([intent, label]) => {

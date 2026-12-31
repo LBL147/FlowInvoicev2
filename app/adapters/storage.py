@@ -189,9 +189,11 @@ class SqliteStorage(IdentityStorage):
         return conn
 
     @contextmanager
-    def _identity_db(self):
+    def _identity_db(self, *, write: bool = False):
         """账号与初始授权共用同一连接，提交或回滚后再关闭。"""
         with self._lock, closing(self._conn()) as conn, conn:
+            if write:
+                conn.execute("BEGIN IMMEDIATE")  # 作用：先取得写锁，再判断最后一位管理员及待办。
             yield conn.execute
 
     # ================= 报销请求 =================

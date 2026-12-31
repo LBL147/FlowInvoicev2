@@ -244,9 +244,12 @@ class PgStorage(IdentityStorage):
         return Jsonb(obj, dumps=_json_dumps)
 
     @contextmanager
-    def _identity_db(self):
+    def _identity_db(self, *, write: bool = False):
         """仅转换共享 SQL 的参数占位符，值始终由 psycopg 绑定。"""
         with self._conn() as conn:
+            if write:
+                # 作用：串行化跨账号的管理决策和会话签发，允许并行读取身份。
+                conn.execute("LOCK TABLE auth_accounts IN SHARE ROW EXCLUSIVE MODE")
             yield lambda sql, params=(): conn.execute(sql.replace("?", "%s"), params)
 
     # ================= 报销请求 =================

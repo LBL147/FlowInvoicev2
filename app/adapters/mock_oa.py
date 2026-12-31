@@ -2,7 +2,7 @@
 # 业务：模拟现有 OA/费控：员工目录、验真、通知、邮件；全部留痕便于演示查看（docs/01 §6 Mock 适配器）
 from datetime import datetime
 
-from app.adapters.base import EmailProvider, NotifyProvider, UserProvider, VerifyProvider
+from app.adapters.base import EmailProvider, NotifyProvider, StorageProvider, UserProvider, VerifyProvider
 from app.adapters.org import seed_org
 from app.core.logging import get_logger, log_info
 
@@ -10,18 +10,14 @@ logger = get_logger("mock_oa")
 
 
 class MockUserProvider(UserProvider):
-    """Mock 组织架构查询（#27 去硬编码：数据源 org_data.yaml，构造时 seed 入库再从库加载）"""
+    """实时读取已提交的组织资料，API 和 worker 共享同一目录。"""
 
-    def __init__(self, storage):
-        # 作用：每个容器（API/worker/测试）启动时把组织数据全量 seed 进表，再加载为查询缓存。
-        #       源文件见 org_data.yaml（grade 与 policy/travel.yaml `grade_max_rail_seat` 键对应，#85 席别合规）。
+    def __init__(self, storage: StorageProvider):
         seed_org(storage)
-        org = storage.load_org()
-        self._directory = org["employees"]
-        self._role_map = org["roles"]
+        self._storage = storage
 
     def get_employee(self, employee_id: str) -> dict:
-        emp = self._directory.get(employee_id)
+        emp = self._storage.get_employee(employee_id)
         if not emp:
             raise KeyError(f"员工不存在: {employee_id}")
         return emp
@@ -30,15 +26,16 @@ class MockUserProvider(UserProvider):
         # 业务：审批链第一级=直属上级
         emp = self.get_employee(employee_id)
         manager_id = emp.get("manager")
-        if not manager_id or manager_id not in self._directory:
+        manager = self._storage.get_employee(manager_id) if manager_id else None
+        if not manager:
             raise KeyError(f"员工 {employee_id} 未配置直属上级")
-        return self._directory[manager_id]
+        return manager
 
     def get_approver(self, role: str) -> dict:
-        emp_id = self._role_map.get(role)
+        emp_id = self._storage.get_approver_id(role)
         if not emp_id:
             raise KeyError(f"审批角色未配置: {role}")
-        emp = self._directory.get(emp_id)
+        emp = self._storage.get_employee(emp_id)
         if not emp:
             raise KeyError(f"审批角色 {role} 指向的员工不存在: {emp_id}")
         return emp

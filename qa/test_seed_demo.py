@@ -3,8 +3,11 @@ import json
 import multiprocessing
 import os
 import secrets
+import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from urllib.parse import quote
@@ -56,7 +59,8 @@ def check_batch(directory: Path, stage: str, password: str):
         info = client.post("/api/auth/login", json={"username": "1001", "password": password}).raise_for_status().json()
         # 业务：启动时只能有本批申请，历史直报和未批准的目标单都不能占用预算。
         advance, = client.get("/api/advances").raise_for_status().json()
-        assert advance["app_id"] == manifest["app_id"] and directory.name in advance["purpose"]
+        assert manifest["batch"] == directory.name.removesuffix("-copy")
+        assert advance["app_id"] == manifest["app_id"] and manifest["batch"] in advance["purpose"]
         assert to_money(advance["estimated_amount"]) == to_money(advance["remaining_amount"]) == 1800
         assert to_money(advance["reserved_amount"]) == 0
         history = client.get(f"/api/requests/{history_id}").raise_for_status().json()
@@ -71,7 +75,7 @@ def check_batch(directory: Path, stage: str, password: str):
         snapshot = graph.get_state({"configurable": {"thread_id": history_id}})
         assert snapshot.values["invoice_data"]["invoice_no"] == tickets[3]["invoice_no"]
         rows = client.get("/api/requests").raise_for_status().json()
-        if stage == "resume":
+        if stage in ("inspect", "resume"):
             target, = [r for r in rows if r["request_id"] != history_id]
             request_id = target["request_id"]
             snapshot = graph.get_state({"configurable": {"thread_id": request_id}})
@@ -131,15 +135,74 @@ def check_batch(directory: Path, stage: str, password: str):
             response = client.get(f"/api/requests/{request_id}/originals/{key}").raise_for_status()
             assert response.content == content and quote(name) in response.headers["content-disposition"]
 
-        if stage == "resume":
-            # 业务：重启后用原指派人真实登录并续办，确认检查点可以推进而非只读缓存。
+        if stage in ("inspect", "resume"):
+            # 业务：升级后核对原指派人的待办，只有续办阶段才推进检查点。
             auth = client.post("/api/auth/login", json={"username": "2001", "password": password}).raise_for_status()
             path = f"/api/requests/{request_id}"
             assert client.get(path).json()["allowed_actions"] == ["approve", "return"]
+            if stage == "inspect":
+                todos = client.get("/api/requests?approver_id=2001").raise_for_status().json()
+                assert [row["request_id"] for row in todos] == [request_id]
+                return
             decision = client.post(path + "/decide", headers={"X-CSRF-Token": auth.json()["csrf_token"]},
                                    json={"action": "approve", "comment": "重启后核对原件，同意特批"})
             assert decision.raise_for_status().json()["current_step"] == "leader_decision"
             assert graph.get_state({"configurable": {"thread_id": request_id}}).next == ("wait_leader",)
+
+
+def run_batch(directory, stage, password):
+    """每次使用全新的解释器，防止导入缓存或内存状态代替真正的重启。"""
+    process = multiprocessing.get_context("spawn").Process(target=check_batch, args=(directory, stage, password))
+    process.start()
+    process.join()
+    assert process.exitcode == 0, (directory, stage)
+
+
+def test_s15_org_upgrade():
+    """复制同一 S15 表结构的已付和在审批次，核对重复启动及调岗后的历史一致性。"""
+    from app.adapters.storage import SqliteStorage
+    from app.shared.access import PASSWORD_HASHER
+
+    name = f"s16-02-{uuid4().hex[:10]}"
+    password = secrets.token_urlsafe(24)
+    subprocess.run([sys.executable, "-m", "scripts.seed_demo", "--batch", name, "--with-accounts"],
+                   cwd=ROOT, check=True, input=password.encode())
+    source = BATCHES / f"{date.today():%Y%m%d}-{name}"
+    run_batch(source, "submit", password)
+    # 作用：源进程退出后复制完整批次，原件、业务库和检查点保持配套。
+    copy = shutil.copytree(source, source.with_name(source.name + "-copy"))
+
+    def snapshot(directory):
+        """逐表对比业务与检查点，组织、登录会话和追加的审计单独核对。"""
+        with closing(sqlite3.connect(directory / "flowinvoice.db")) as db:
+            accounts = db.execute("SELECT password_hash FROM auth_accounts").fetchall()
+            assert len(accounts) == 6 and all(PASSWORD_HASHER.verify(h, password) for h, in accounts)
+            sessions = set(db.execute("SELECT * FROM auth_sessions"))
+            audit = set(db.execute("SELECT * FROM auth_audit"))
+            exceptions = ('INSERT INTO "auth_sessions"', 'INSERT INTO "auth_audit"',
+                          'INSERT INTO "employees"', 'INSERT INTO "approver_roles"')
+            rows = [s for s in db.iterdump() if s.startswith("INSERT INTO") and not s.startswith(exceptions)]
+        with closing(sqlite3.connect(directory / "checkpoints.sqlite")) as db:
+            return rows, list(db.iterdump()), sessions, audit
+
+    rows, checkpoints, sessions, audit = snapshot(source)
+    storage = SqliteStorage(copy / "flowinvoice.db")
+    for changed in (False, True):
+        # 业务：先重复升级原始副本，再调岗并重复重启。两阶段都应由原复核人续办。
+        if changed:
+            storage.update_employee(dict(storage.get_employee("1001"), name="调岗测试", dept="研发部",
+                                         manager="2003", email="test@example.invalid", grade="经理"))
+            storage.set_approver("部门负责人", "2003")
+        org = storage.load_org()
+        for _ in range(2):
+            run_batch(copy, "inspect", password)
+            current, graph, active, events = snapshot(copy)
+            assert current == rows and graph == checkpoints and sessions <= active
+            # 业务：每次查验均由申请人、原复核人登录，旧记录只可保留，不得重写。
+            assert audit < events and len(events - audit) == 2
+            assert storage.load_org() == org
+            sessions, audit = active, events
+    run_batch(copy, "resume", password)
 
 
 def test_batch_isolation_and_restart():
@@ -164,10 +227,5 @@ def test_batch_isolation_and_restart():
     assert repeat.returncode != 0 and "拒绝覆盖" in repeat.stderr.decode()
     assert before == {p: p.read_bytes() for p in ready.rglob("*") if p.is_file()}
 
-    # 作用：每次使用全新的解释器，防止导入缓存或内存状态代替真正的重启。
-    ctx = multiprocessing.get_context("spawn")
     for directory, stage in [(verify, "submit"), (ready, "ready"), (verify, "resume"), (ready, "ready")]:
-        process = ctx.Process(target=check_batch, args=(directory, stage, password))
-        process.start()
-        process.join()
-        assert process.exitcode == 0, (directory, stage)
+        run_batch(directory, stage, password)

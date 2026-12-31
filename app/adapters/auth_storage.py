@@ -1,10 +1,13 @@
 """两种关系库存储共用的组织和身份读写，事务与占位符由各驱动适配。"""
+import json
 from abc import abstractmethod
+from contextlib import contextmanager
 from time import time
+from uuid import uuid4
 
 from app.adapters.base import StorageProvider
 
-# 作用：员工建表后追加三张表。两库均用 UTC 秒，避免本地时区和字符串比较差异。
+# 作用：员工建表后追加身份表。两库均用 UTC 秒，避免本地时区和字符串比较差异。
 AUTH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS auth_accounts (
     employee_id   TEXT PRIMARY KEY REFERENCES employees(id),
@@ -26,26 +29,139 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_employee ON auth_sessions(employee_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS login_failures (
+    login_key TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL,
+    blocked_until BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_audit (
+    event_id TEXT PRIMARY KEY,
+    occurred_at BIGINT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    result TEXT NOT NULL,
+    summary TEXT NOT NULL
+);
 """
+
+
+def _audit(execute, now, actor, action, target, result, summary):
+    """复用调用方事务，写入失败时一并回滚本次身份变更。"""
+    execute(
+        """INSERT INTO auth_audit (event_id, occurred_at, actor, action, target, result, summary)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (uuid4().hex, now, actor, action, target, result, summary),
+    )
+
+
+def _revoke_all(execute, employee_id, now):
+    """只改仍有效的会话，审计由所属操作统一写一次。"""
+    return execute(
+        """UPDATE auth_sessions SET revoked_at = ?
+           WHERE employee_id = ? AND revoked_at IS NULL AND expires_at > ?""",
+        (now, employee_id, now),
+    ).rowcount
+
+
+class UserTransaction:
+    """在同一连接内读取组织约束、保存人员变更及审计。"""
+
+    def __init__(self, execute):
+        self._execute = execute
+
+    def directory(self) -> dict[str, dict]:
+        """以档案为主表，保留无账号及无角色人员，不读取口令。"""
+        rows = self._execute(
+            """SELECT e.id, e.name, e.dept, e.manager, e.grade, e.email, a.login_name, a.enabled, r.role_code
+               FROM employees e LEFT JOIN auth_accounts a ON a.employee_id = e.id
+               LEFT JOIN account_roles r ON r.employee_id = a.employee_id ORDER BY e.id"""
+        )
+        users = {}
+        for row in rows:
+            entry = dict(row)
+            role = entry.pop("role_code")
+            user = users.setdefault(row["id"], {**entry, "roles": []})
+            if role:
+                user["roles"].append(role)
+        return users
+
+    def pending(self):
+        """仅在人员变更时检查未结业务，兼容 SQLite 文本和 PostgreSQL JSONB。"""
+        rows = self._execute("SELECT status, state_json FROM requests WHERE status IN ('in_review','approved')")
+        for row in rows:
+            state = row["state_json"]
+            yield row["status"], json.loads(state) if isinstance(state, str) else state
+
+    def approver(self, role: str) -> str | None:
+        """在当前事务内读取实时付款岗位。"""
+        row = self._execute("SELECT employee_id FROM approver_roles WHERE role = ?", (role,)).fetchone()
+        return row["employee_id"] if row else None
+
+    def save_profile(self, employee_id: str, profile: dict, *, create: bool = False):
+        """工号只用于新建或定位，更新时保留所有业务外键。"""
+        sql = ("INSERT INTO employees (name, dept, manager, email, grade, id) VALUES (?, ?, ?, ?, ?, ?)"
+               if create else "UPDATE employees SET name=?, dept=?, manager=?, email=?, grade=? WHERE id=?")
+        updated = self._execute(sql, (profile["name"], profile["dept"], profile["manager"],
+                                     profile["email"], profile["grade"], employee_id))
+        if not updated.rowcount:
+            raise KeyError(f"员工不存在: {employee_id}")
+
+    def open_account(self, employee_id: str, password_hash: str, role: str, now: int):
+        """登录名沿用工号，初始角色由服务端指定。"""
+        self._execute(
+            "INSERT INTO auth_accounts (employee_id, login_name, password_hash, updated_at) VALUES (?, ?, ?, ?)",
+            (employee_id, employee_id, password_hash, now),
+        )
+        self._execute("INSERT INTO account_roles VALUES (?, ?)", (employee_id, role))
+
+    def password_hash(self, employee_id: str) -> str | None:
+        """改密按会话工号查询，不假定历史登录名与工号相等。"""
+        row = self._execute("SELECT password_hash FROM auth_accounts WHERE employee_id=? AND enabled",
+                            (employee_id,)).fetchone()
+        return row["password_hash"] if row else None
+
+    def replace_password(self, employee_id: str, password_hash: str, now: int):
+        """密码更新与所有设备下线原子提交。"""
+        self._execute("UPDATE auth_accounts SET password_hash=?, updated_at=? WHERE employee_id=?",
+                      (password_hash, now, employee_id))
+        _revoke_all(self._execute, employee_id, now)
+
+    def set_enabled(self, employee_id: str, enabled: bool, now: int):
+        """启用只改账号状态，不清除过去的撤销标记。"""
+        self._execute("UPDATE auth_accounts SET enabled=?, updated_at=? WHERE employee_id=?",
+                      (enabled, now, employee_id))
+        _revoke_all(self._execute, employee_id, now)
+
+    def audit(self, now: int, actor: str, action: str, target: str, summary: str):
+        """仅接收操作摘要，不存档案内容或认证输入。"""
+        _audit(self._execute, now, actor, action, target, "success", summary)
 
 
 class IdentityStorage(StorageProvider):
     """复用组织与会话 SQL，使 SQLite 和 PostgreSQL 的初始化、授权语义一致。"""
 
     @abstractmethod
-    def _identity_db(self):
+    def _identity_db(self, *, write: bool = False):
         """在一次事务中提供参数化 execute，退出时提交或回滚。"""
 
+    @contextmanager
+    def user_transaction(self, *, write: bool = False):
+        """变更前加锁，任一步骤失败均回滚。"""
+        with self._identity_db(write=write) as execute:
+            yield UserTransaction(execute)
+
     def seed_org(self, payload: dict) -> None:
-        """按工号更新档案，补齐缺失的审批映射，保留额外员工和既有指派。"""
+        """只在空目录中初始化演示组织，员工和岗位在同一事务中写入。"""
         with self._identity_db() as execute:
-            # 作用：原地更新，避免删除被登录账号引用的员工。
+            # 业务：S15 已有员工即视为已初始化。升级和日常重启都不得补回已撤销的岗位。
+            if execute("SELECT 1 FROM employees LIMIT 1").fetchone():
+                return
+            # 作用：并发首次启动时保留先提交的档案及指派。
             for emp in payload["employees"].values():
                 execute(
                     """INSERT INTO employees (id, name, dept, email, manager, grade)
-                       VALUES (?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(id) DO UPDATE SET name=excluded.name, dept=excluded.dept,
-                           email=excluded.email, manager=excluded.manager, grade=excluded.grade""",
+                       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
                     (emp["id"], emp["name"], emp.get("dept"), emp.get("email"), emp.get("manager"), emp.get("grade")),
                 )
             for role, employee_id in payload["roles"].items():
@@ -55,7 +171,7 @@ class IdentityStorage(StorageProvider):
                 )
 
     def load_org(self) -> dict:
-        """读取组织架构，供模拟 OA 装载员工和审批角色。"""
+        """读取完整组织快照，供批量核对档案和岗位。"""
         with self._identity_db() as execute:
             employees = execute("SELECT * FROM employees").fetchall()
             roles = execute("SELECT * FROM approver_roles").fetchall()
@@ -63,6 +179,38 @@ class IdentityStorage(StorageProvider):
             "employees": {row["id"]: dict(row) for row in employees},
             "roles": {row["role"]: row["employee_id"] for row in roles},
         }
+
+    def get_employee(self, employee_id: str) -> dict | None:
+        """读取最新档案，返回独立副本供 OA 使用。"""
+        with self._identity_db() as execute:
+            row = execute("SELECT * FROM employees WHERE id = ?", (employee_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_employee(self, employee: dict) -> None:
+        """只修改已有员工的档案，工号及其关联的历史记录不变。"""
+        with self.user_transaction() as tx:
+            tx.save_profile(employee["id"], employee)
+
+    def get_approver_id(self, role: str) -> str | None:
+        """按岗位读取实时指派，不修改已生成的审批链。"""
+        with self.user_transaction() as tx:
+            return tx.approver(role)
+
+    def set_approver(self, role: str, employee_id: str | None) -> None:
+        """保存或撤销岗位指派，不授予账号权限。"""
+        with self._identity_db() as execute:
+            if employee_id is None:
+                execute("DELETE FROM approver_roles WHERE role = ?", (role,))
+                return
+            # 作用：两库的岗位表均无外键，直接按现有档案指派，避免悬空工号。
+            assigned = execute(
+                """INSERT INTO approver_roles (role, employee_id)
+                   SELECT ?, id FROM employees WHERE id = ?
+                   ON CONFLICT(role) DO UPDATE SET employee_id=excluded.employee_id""",
+                (role, employee_id),
+            )
+            if not assigned.rowcount:
+                raise KeyError(f"员工不存在: {employee_id}")
 
     def seed_accounts(self, accounts: dict[str, tuple[str, list[str]]]) -> None:
         """把工号作为初始登录名，账号和首次授权在同一事务落库。"""
@@ -87,13 +235,77 @@ class IdentityStorage(StorageProvider):
             ).fetchone()
         return dict(row) if row else None
 
-    def create_session(self, token_digest: str, employee_id: str, expires_at: int) -> None:
-        """每次登录单独保存摘要，避免同一员工的多端会话互相覆盖。"""
+    def record_audit(self, now: int, actor: str, action: str, target: str, result: str, summary: str) -> None:
+        """独立记录未产生数据变更的拒绝事件。"""
         with self._identity_db() as execute:
+            _audit(execute, now, actor, action, target, result, summary)
+
+    def initialize_admin(self, employee_id: str, password_hash: str, now: int) -> str:
+        """先占用全新工号，再建号授权。已有档案、登录名及管理员均不可覆盖。"""
+        with self._identity_db() as execute:
+            # 业务：首位管理员独立建档，不能把已有员工（包括无账号者）升级为管理员。
+            created = execute(
+                """INSERT INTO employees (id, name, dept)
+                   SELECT ?, '系统管理员', '系统管理'
+                   WHERE EXISTS (SELECT 1 FROM employees)
+                     AND NOT EXISTS (SELECT 1 FROM auth_accounts WHERE login_name = ?)
+                     AND NOT EXISTS (SELECT 1 FROM account_roles WHERE role_code = 'admin')
+                   ON CONFLICT(id) DO NOTHING""",
+                (employee_id, employee_id),
+            )
+            if created.rowcount:
+                execute(
+                    """INSERT INTO auth_accounts (employee_id, login_name, password_hash, updated_at)
+                       VALUES (?, ?, ?, ?)""", (employee_id, employee_id, password_hash, now),
+                )
+                execute("INSERT INTO account_roles VALUES (?, 'admin')", (employee_id,))
+                result, summary = "created", "创建独立管理账号，仅授予 admin"
+            elif execute(
+                """SELECT 1 FROM account_roles r JOIN auth_accounts a ON a.employee_id = r.employee_id
+                   WHERE r.employee_id = ? AND a.login_name = ? AND r.role_code = 'admin'""",
+                (employee_id, employee_id),
+            ).fetchone():
+                result, summary = "unchanged", "管理员已存在，保留账号与授权"
+            else:
+                result, summary = "denied", "组织未初始化或工号、登录名、管理员已存在"
+            _audit(execute, now, "local-cli", "admin.init", employee_id, result, summary)
+            return result
+
+    def get_login_failures(self, login_key: str) -> dict | None:
+        """失败窗口跨进程重启保留，不保存用户输入的登录名。"""
+        with self._identity_db() as execute:
+            row = execute(
+                "SELECT failures, blocked_until FROM login_failures WHERE login_key = ?", (login_key,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def fail_login(self, login_key: str, target: str, now: int, until: int) -> None:
+        """窗口内原子累加，过期后的首次失败重新计时。"""
+        with self._identity_db() as execute:
+            execute(
+                """INSERT INTO login_failures (login_key, failures, blocked_until) VALUES (?, 1, ?)
+                   ON CONFLICT(login_key) DO UPDATE SET
+                     failures = CASE WHEN login_failures.blocked_until <= ? THEN 1 ELSE login_failures.failures + 1 END,
+                     blocked_until = excluded.blocked_until""",
+                (login_key, until, now),
+            )
+            _audit(execute, now, "anonymous", "login", target, "failed", "账号或口令错误")
+
+    def create_session(self, token_digest: str, employee_id: str, expires_at: int, login_key: str, now: int,
+                       password_hash: str) -> bool:
+        """每次登录单独保存摘要，登录成功结束此前的失败窗口。"""
+        with self._identity_db(write=True) as execute:
+            # 业务：验密期间发生重置或停用时，旧校验结果不能再签发新会话。
+            if UserTransaction(execute).password_hash(employee_id) != password_hash:
+                _audit(execute, now, "anonymous", "login", employee_id, "failed", "账号状态已变更")
+                return False
+            execute("UPDATE login_failures SET failures = 0, blocked_until = 0 WHERE login_key = ?", (login_key,))
             execute(
                 "INSERT INTO auth_sessions (token_digest, employee_id, expires_at) VALUES (?, ?, ?)",
                 (token_digest, employee_id, expires_at),
             )
+            _audit(execute, now, employee_id, "login", employee_id, "success", "建立会话")
+            return True
 
     def get_session(self, token_digest: str, now: int) -> dict | None:
         """单次联查实时员工和授权，过滤禁用、过期及已撤销的会话。"""
@@ -118,7 +330,20 @@ class IdentityStorage(StorageProvider):
     def revoke_session(self, token_digest: str, now: int) -> None:
         """在服务端注销，旧 Cookie 即使被重放也无效。"""
         with self._identity_db() as execute:
-            execute(
-                "UPDATE auth_sessions SET revoked_at = ? WHERE token_digest = ? AND revoked_at IS NULL",
+            row = execute(
+                """UPDATE auth_sessions SET revoked_at = ? WHERE token_digest = ? AND revoked_at IS NULL
+                   RETURNING employee_id""",
                 (now, token_digest),
-            )
+            ).fetchone()
+            if row:
+                _audit(execute, now, row["employee_id"], "logout", row["employee_id"], "success", "退出当前会话")
+
+    def revoke_sessions(self, actor: str, employee_id: str, now: int) -> int | None:
+        """只撤销仍有效的会话，保留此前的注销时间和其他账号的状态。"""
+        with self._identity_db() as execute:
+            if not execute("SELECT 1 FROM auth_accounts WHERE employee_id = ?", (employee_id,)).fetchone():
+                _audit(execute, now, actor, "sessions.revoke", "unknown", "failed", "目标账号不存在")
+                return None
+            count = _revoke_all(execute, employee_id, now)
+            _audit(execute, now, actor, "sessions.revoke", employee_id, "success", f"撤销 {count} 个有效会话")
+            return count

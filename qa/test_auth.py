@@ -71,8 +71,15 @@ def test_login_and_refresh(auth):
         ("1002", "研发部", "employee", "reimburse.submit"),
         ("2003", "研发部", "reviewer", "review.decide"),
     ]
+    # 业务：S15 的部门负责人只有员工档案和岗位指派，不能因此获授登录权限。
+    org = container.storage.load_org()
+    assert set(org["employees"]) == {case[0] for case in cases} | {"2002"}
+    assert org["employees"]["2002"]["dept"] == "销售部"
+    assert org["roles"] == {"直属上级": "2001", "部门负责人": "2002", "财务": "3001", "总经理": "4001"}
+    assert container.storage.get_account("2002") is None
     hashes = set()
     with TestClient(app) as client:
+        assert login(client, password, "2002").status_code == 401
         assert client.get(ME).status_code == 401
         assert client.post(LOGOUT).status_code == 401
         for employee, dept, role, action in cases:
@@ -152,6 +159,53 @@ def test_expiry(auth):
             assert client.post(LOGOUT, headers={"X-CSRF-Token": info["csrf_token"]}).status_code == 401
 
 
+def test_org_live(auth):
+    """已有 OA 和会话都应读取其他连接刚提交的档案与岗位。"""
+    app, password = auth
+    container = app.state.container
+    users = container.users
+    token = container.access.login("1001", password)
+    employee = dict(users.get_employee("1001"), name="测试调岗", dept="研发部",
+                    email="qa@example.invalid", manager="2003", grade="经理")
+    writer = SqliteStorage(container.storage._db_path)
+    writer.update_employee(employee)
+    writer.set_approver("部门负责人", "2003")
+    assert users.get_employee("1001") == employee
+    assert users.get_manager("1001") == users.get_approver("部门负责人") == users.get_employee("2003")
+    identity = container.access.get_identity(token)
+    assert (identity["name"], identity["dept"]) == (employee["name"], employee["dept"])
+    users.get_employee("1001")["manager"] = None
+    assert users.get_manager("1001")["id"] == "2003"
+    with pytest.raises(KeyError, match="员工不存在"):
+        writer.update_employee(dict(employee, id="missing"))
+    with pytest.raises(KeyError, match="员工不存在"):
+        writer.set_approver("部门负责人", "missing")
+    assert users.get_approver("部门负责人")["id"] == "2003"
+    writer.set_approver("部门负责人", None)
+    with pytest.raises(KeyError, match="审批角色未配置"):
+        users.get_approver("部门负责人")
+
+
+def test_org_restart(auth):
+    """旧库已改档案、撤销的岗位和自定义登录名不能被演示默认值覆盖。"""
+    app, password = auth
+    storage = app.state.container.storage
+    storage.update_employee(dict(storage.get_employee("1001"), name="旧库员工", dept="研发部", manager=None))
+    storage.set_approver("部门负责人", None)
+    with storage._identity_db() as execute:
+        execute("UPDATE auth_accounts SET login_name='legacy' WHERE employee_id='1001'")
+    before = storage.load_org()
+    for _ in range(2):
+        restarted = build_test_app(SqliteStorage(storage._db_path), secrets.token_urlsafe(24)).state.container
+        assert restarted.storage.load_org() == before
+        assert restarted.access.login("legacy", password)
+        assert not restarted.access.login("1001", password)
+        with pytest.raises(KeyError, match="未配置直属上级"):
+            restarted.users.get_manager("1001")
+        with pytest.raises(KeyError, match="审批角色未配置"):
+            restarted.users.get_approver("部门负责人")
+
+
 def test_disable_and_reseed(auth):
     """重跑组织和账号初始化后，保留禁用、授权变化、额外档案和审批角色。"""
     from app.adapters.mock_oa import MockUserProvider
@@ -170,7 +224,7 @@ def test_disable_and_reseed(auth):
             execute("INSERT INTO account_roles VALUES ('2001','reviewer')")
             execute("DELETE FROM account_roles WHERE employee_id='3001'")
             execute("INSERT INTO employees (id, name) VALUES ('extra','QA')")
-            execute("UPDATE approver_roles SET employee_id='extra' WHERE role='部门负责人'")
+        storage.set_approver("部门负责人", "extra")
         assert client.get(ME).status_code == other.get(ME).status_code == 401
         users = MockUserProvider(storage)
         container.access.seed_demo_accounts(load_org_data()["account_roles"], secrets.token_urlsafe(24))

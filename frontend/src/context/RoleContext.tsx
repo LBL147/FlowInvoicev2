@@ -8,6 +8,7 @@ interface RoleContextValue {
   user: SessionInfo;
   can: (permission: string) => boolean;
   signOut: () => Promise<void>;
+  sessionEnded: (notice: string) => void;
 }
 
 const RoleContext = createContext<RoleContextValue | null>(null);
@@ -18,6 +19,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   const tabs = useRef<BroadcastChannel | null>(null);
   const [loading, setLoading] = useState(true);
   const [expired, setExpired] = useState(false);
+  const [notice, setNotice] = useState("");
   const [failed, setFailed] = useState(false);
 
   function reset(isExpired: boolean) {
@@ -27,6 +29,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   }
 
   function restore(info: SessionInfo) {
+    setNotice("");
     bindSession(info, () => reset(true));
     setUser(info);
   }
@@ -72,6 +75,12 @@ export function RoleProvider({ children }: { children: ReactNode }) {
 
   async function signOut() {
     await logout();
+    sessionEnded("");
+  }
+
+  // 业务：改密已在服务端注销全部设备，无需再请求退出。
+  function sessionEnded(reason: string) {
+    setNotice(reason);
     reset(false);
     notifyTabs();
   }
@@ -82,10 +91,10 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       extra={<Button onClick={() => { setFailed(false); setLoading(true); }}>重试</Button>} />;
   }
   if (!user) {
-    return <LoginPage expired={expired} onLogin={(info) => { restore(info); notifyTabs(); }} />;
+    return <LoginPage expired={expired} notice={notice} onLogin={(info) => { restore(info); notifyTabs(); }} />;
   }
   return (
-    <RoleContext.Provider value={{ user, can: (permission) => user.permissions.includes(permission), signOut }}>
+    <RoleContext.Provider value={{ user, can: (permission) => user.permissions.includes(permission), signOut, sessionEnded }}>
       <AntApp>{children}</AntApp>
     </RoleContext.Provider>
   );

@@ -14,6 +14,8 @@ delete env.DEEPSEEK_API_KEY;
 env.FLOWINVOICE_LLM_API_KEY = "";
 const assistant = process.argv.includes("--assistant");
 const rehearsal = process.argv.includes("--rehearse");
+const users = process.argv.includes("--users");
+if (users) assert.ok(process.env.PYTHON_DOTENV_DISABLED === "1" && !process.argv.includes("--online"));
 const dashboard = rehearsal || process.argv.includes("--dashboard");
 if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && process.env.PYTHON_DOTENV_DISABLED === "1");
 const narrow = dashboard && process.argv.includes("--narrow");
@@ -856,7 +858,7 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = (rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
+  const name = (users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
   const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts", ...(dashboard ? ["--with-dashboard"] : [])],
@@ -866,11 +868,22 @@ async function main() {
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve(rehearsal ? "output/playwright/s14" : "output/playwright/s13");
+  const evidence = path.resolve(users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
   console.log(batch);
+  const adminPassword = randomBytes(24).toString("hex");
+  if (users) {
+    // 作用：复用首位管理员初始化服务，仅在刚创建的批次中从匿名管道传入口令。
+    const setup = spawnSync(python, ["-c", [
+      "import sys",
+      "from app.shared.access import AccessService",
+      "from app.adapters.storage import SqliteStorage",
+      "assert AccessService(SqliteStorage(sys.argv[1])).initialize_admin(input()) == 'created'",
+    ].join("\n"), path.resolve(root, batch, "flowinvoice.db")], { env, windowsHide: true, input: adminPassword + "\n" });
+    assert.equal(setup.status, 0);
+  }
   const start = (blocked = false) => spawn(python, [
     ...(blocked ? ["-m", "qa.assistant_disconnected"] : seed), "--serve", batch, "--port", "8000",
     ...(online && !blocked ? ["--assistant-online"] : []),
@@ -897,7 +910,11 @@ async function main() {
     await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
     await ready(web, base + "/api/auth/me", 401);
     browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
-      args: rehearsal ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+      args: rehearsal || users ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+    if (users) return await require("./browser_users.cjs")({
+      browser, base, output, restart, adminPassword, directory: path.resolve(root, batch),
+      step: value => { step = value; },
+    });
     await verify(browser, path.resolve(root, batch), output, restart);
   } finally {
     // 作用：Windows 的 npm.cmd 启动子进程，结束本次创建的开发服务及其 Vite 子进程。
@@ -911,6 +928,6 @@ async function main() {
 main().catch((error) => {
   if (rehearsal) console.error(error.message.match(/net::ERR_[A-Z_]+/)?.[0] ?? "S14");
   // 作用：浏览器原始异常可能包含表单值，只输出失败阶段与代码位置。
-  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
+  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
   process.exitCode = 1;
 });

@@ -187,13 +187,17 @@ module.exports = async function dashboard({
   } else await page.locator("[data-intent=hotel]").click();
   await text("规则回答").waitFor();
   const hotel = page.locator('[data-ref$="#3"]');
+  // 业务：酒店票与住宿条款需分别可回查，避免乱码链接仍能跳转而误判为通过。
+  const clause = page.locator('[data-ref="差旅费:3.2 住宿费限额"]');
+  await clause.filter({ hasText: "差旅费:3.2 住宿费限额" }).waitFor();
+  await page.locator(".assistant-response").getByText(/普通员工不超过 300 元\/晚/).waitFor();
   await hotel.scrollIntoViewIfNeeded();
   await shot("06-assistant");
   await hotel.press("Enter");
   await page.locator(".ticket-preview:focus").filter({ hasText: "酒店发票" }).waitFor();
   await shot("06-hotel");
   await entry.click();
-  await page.locator('[data-ref]:not([data-ref$="#3"])').first().click();
+  await clause.click();
   await page.locator("[data-clause]:focus").waitFor();
   await shot("06-clause");
   passed("逐票切换、两项超额、助手 Esc 恢复和酒店票及条款引用聚焦");

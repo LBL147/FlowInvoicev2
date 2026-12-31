@@ -12,6 +12,36 @@ export interface SessionInfo {
   csrf_token: string;
 }
 
+export type AccountStatus = "enabled" | "disabled" | "unopened";
+export interface EmployeeProfile {
+  name: string;
+  dept: string;
+  email: string | null;
+  grade: string | null;
+  manager: string | null;
+}
+export interface ManagedUser extends EmployeeProfile {
+  id: string;
+  manager_name: string | null;
+  needs_manager: boolean;
+  status: AccountStatus;
+}
+export interface UserDirectory {
+  items: ManagedUser[];
+  departments: string[];
+  grades: string[];
+  managers: { id: string; name: string }[];
+}
+export type UserFilters = Partial<Record<"employee_id" | "name" | "dept" | "status", string>>;
+
+export interface RevokeSessions {
+  employee_id: string;
+}
+
+export interface RevokedSessions {
+  revoked: number;
+}
+
 /** 流程状态 */
 export type ProcessStatus = "in_review" | "returned" | "approved" | "paid" | "voided";
 

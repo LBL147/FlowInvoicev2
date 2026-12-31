@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import secrets
 from collections.abc import Callable
+from threading import Lock
 from time import time
 from typing import Protocol
 
@@ -12,10 +13,14 @@ from argon2.exceptions import VerificationError
 from app.adapters.base import StorageProvider, UserProvider, is_todo_for
 
 SESSION_SECONDS = 8 * 60 * 60
+ADMIN_ID = "9001"
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_COOLDOWN = 5 * 60
 PASSWORD_HASHER = PasswordHasher()
 
 # 业务：聚合查看与原件查看分别授权。审批、付款还需结合具体单据指派和状态。
 ROLE_PERMISSIONS = {
+    "admin": {"system.manage"},
     "employee": {"advance.create", "reimburse.submit", "reimburse.resubmit", "requests.own", "originals.read"},
     "reviewer": {"requests.assigned", "review.decide", "originals.read"},
     "leader": {"requests.assigned", "leader.decide", "originals.read", "dashboard.overview"},
@@ -108,11 +113,20 @@ def _digest_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+class LoginLimited(Exception):
+    """登录冷却只向调用方提供剩余秒数。"""
+
+    def __init__(self, retry_after: int):
+        self.retry_after = retry_after
+
+
 class AccessService:
     """管理演示账号和持久会话，供 HTTP 层校验当前身份。"""
 
     def __init__(self, storage: StorageProvider):
         self.storage = storage
+        # 作用：单进程内串行校验同一登录名，限制并行口令验证数量，避免任意输入扩张锁表。
+        self._login_locks = [Lock() for _ in range(8)]
         # 作用：未知登录名也执行一次密码验证，降低按耗时探测账号的差异。
         self._dummy_hash = PASSWORD_HASHER.hash(secrets.token_urlsafe(32))
 
@@ -124,19 +138,41 @@ class AccessService:
         accounts = {emp: (PASSWORD_HASHER.hash(password), codes) for emp, codes in roles.items()}
         self.storage.seed_accounts(accounts)
 
+    def initialize_admin(self, password: str) -> str:
+        """仅供独立初始化命令调用，不读取或复用演示口令。"""
+        if not 12 <= len(password) <= 1024 or not password.strip():
+            self.storage.record_audit(int(time()), "local-cli", "admin.init", ADMIN_ID, "denied", "初始口令格式无效")
+            raise ValueError("管理员口令须为 12 至 1024 个字符且不能全为空白")
+        return self.storage.initialize_admin(ADMIN_ID, PASSWORD_HASHER.hash(password), int(time()))
+
     def login(self, username: str, password: str) -> str | None:
-        """校验凭据并签发独立随机会话，原始令牌只交给 Cookie。"""
+        """以登录名摘要隔离失败窗口，未知账号同样限速。"""
+        key = hashlib.sha256(username.encode()).hexdigest()
+        with self._login_locks[hash(key) % len(self._login_locks)]:
+            return self._verify_login(username, password, key)
+
+    def _verify_login(self, username: str, password: str, key: str) -> str | None:
+        """冷却期间不再验密，拒绝请求不会延长冷却。"""
+        now = int(time())
         account = self.storage.get_account(username)
+        target = account["employee_id"] if account else "unknown"
+        window = self.storage.get_login_failures(key)
+        if window and window["failures"] >= LOGIN_FAILURE_LIMIT and window["blocked_until"] > now:
+            self.storage.record_audit(now, "anonymous", "login", target, "limited", "失败次数超限")
+            raise LoginLimited(window["blocked_until"] - now)
         try:
-            PASSWORD_HASHER.verify(account["password_hash"] if account else self._dummy_hash, password)
+            valid = PASSWORD_HASHER.verify(account["password_hash"] if account else self._dummy_hash, password)
         except VerificationError:
-            return None
+            valid = False
         # 业务：禁用账号和口令错误对外表现一致。
-        if not account or not account["enabled"]:
+        if not valid or not account or not account["enabled"]:
+            self.storage.fail_login(key, target, now, now + LOGIN_COOLDOWN)
             return None
         token = secrets.token_urlsafe(32)
-        self.storage.create_session(_digest_token(token), account["employee_id"], int(time()) + SESSION_SECONDS)
-        return token
+        created = self.storage.create_session(
+            _digest_token(token), target, now + SESSION_SECONDS, key, now, account["password_hash"],
+        )
+        return token if created else None
 
     def get_identity(self, token: str) -> dict | None:
         """每次访问重新核验账号和角色，刷新时恢复同一会话的 CSRF 值。"""

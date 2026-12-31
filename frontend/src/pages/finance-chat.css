@@ -1,0 +1,32 @@
+.fc { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 20px; align-items: start; color: #16324b; }
+.fc-controls, .fc-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; background: white; border: 1px solid #dce6ed; border-radius: 14px; padding: 22px; box-shadow: 0 6px 20px #213e5607; }
+.fc h2 { font-size: 18px; margin: 0; }
+.fc small, .fc-intro p, .fc-source, .fc-meta, .fc dt { color: #52687b; line-height: 1.7; }
+.fc small, .fc-meta, .fc-source { font-size: 12px; }
+.fc-mode { border-top: 1px solid #e0e9ef; padding-top: 16px; display: flex; align-items: center; justify-content: space-between; }
+.fc-main { height: calc(100dvh - 134px); min-height: 516px; }
+.fc-log { overflow: auto; flex: 1; padding-right: 6px; overflow-wrap: anywhere; }
+.fc-intro { display: grid; align-content: center; justify-items: center; margin: auto; text-align: center; min-height: 100%; max-width: 370px; }
+.fc-intro > span { color: #087a78; font-size: 34px; background: #e6f6f4; padding: 16px; border-radius: 22px; margin-bottom: 18px; }
+.fc-intro h2 { font-size: 23px; }
+.fc-turn { padding: 8px 0 20px; }
+.fc-question { background: #0b706d; color: white; width: fit-content; max-width: 90%; margin: 0 0 16px auto; padding: 10px 16px; line-height: 1.7; border-radius: 15px 15px 2px; }
+.fc-turn p { line-height: 1.9; margin: 10px 0; }
+.fc-turn dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr)); gap: 8px; }
+.fc-turn dl > div { background: #f3f7fb; padding: 10px 14px; border-radius: 8px; min-width: 0; }
+.fc dt { font-size: 12px; }
+.fc dd { margin: 3px 0 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.fc-links, .fc-prompts, .fc form { display: flex; flex-wrap: wrap; gap: 8px; }
+.fc-links { margin-top: 8px; }
+.fc-prompts { border-top: 1px solid #e6edf1; padding-top: 14px; }
+.fc-prompts button { border-radius: 18px; font-size: 13px; max-width: 100%; }
+.fc form { flex-wrap: nowrap; }
+.fc form > input { min-width: 0; }
+.fc form > * { height: 42px; }
+@media (max-width: 900px) {
+  .fc { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .fc-main, .fc-controls { padding: 14px; gap: 9px; }
+  .fc-controls .fc-mode { padding-top: 8px; }
+  .fc-main { height: 76dvh; min-height: 590px; }
+  .fc-intro h2 { font-size: 19px; }
+}

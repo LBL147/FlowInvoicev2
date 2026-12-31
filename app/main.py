@@ -4,7 +4,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 
 from app.core.logging import get_logger, log_info, setup_logging
@@ -16,7 +16,8 @@ logger = get_logger("app.main")
 
 from app.api.advance import router as advance_router
 from app.api.assistant import router as assistant_router
-from app.api.auth import handle_validation_error, router as auth_router
+from app.api.auth import admin_router, handle_access_error, handle_validation_error, router as auth_router
+from app.api.users import UserConflict, handle_user_conflict, router as users_router
 from app.api.dashboard import router as dashboard_router
 from app.api.reimburse import router as reimburse_router
 from app.container import Container, build_container
@@ -115,7 +116,11 @@ app = FastAPI(
 )
 
 app.add_exception_handler(RequestValidationError, handle_validation_error)
+app.add_exception_handler(UserConflict, handle_user_conflict)
+app.add_exception_handler(HTTPException, handle_access_error)
 app.include_router(auth_router)
+app.include_router(admin_router)
+app.include_router(users_router)
 app.include_router(reimburse_router)
 app.include_router(advance_router)
 app.include_router(assistant_router)

@@ -1,0 +1,31 @@
+name: flowinvoice-s15
+services:
+  app:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FLOWINVOICE_PORT:-8000}:8000"
+    environment:
+      TZ: Asia/Shanghai
+      FLOWINVOICE_ASSISTANT_ONLINE: "${FLOWINVOICE_ASSISTANT_ONLINE:-1}"
+      DEEPSEEK_MODEL: "${DEEPSEEK_MODEL:-deepseek-v4-flash}"
+      FLOWINVOICE_SERVER_BATCH: "${FLOWINVOICE_SERVER_BATCH:-s15-server}"
+    secrets:
+      - server.json
+    volumes:
+      - state:/srv/flow/.flowinvoice
+      - models:/home/flow/.paddlex
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+secrets:
+  server.json:
+    file: ./.flowinvoice/server-secrets/server.json
+volumes:
+  state:
+  models:

@@ -6,8 +6,13 @@ import type {
   DashboardFilters,
   DashboardOverview,
   DashboardQuery,
+  EmployeeProfile,
+  UserDirectory,
+  UserFilters,
   RequestDetail,
   RequestSummary,
+  RevokeSessions,
+  RevokedSessions,
   SessionInfo,
   SubmissionStatus,
 } from "./types";
@@ -68,8 +73,47 @@ export async function logout() {
   await send("/api/auth/logout", { method: "POST" });
 }
 
-export function askAssistant(request_id: string, question: string, intent?: string) {
-  return request<AssistantReply>("/api/assistant/ask", json("POST", { request_id, question, intent }));
+const users = "/api/admin/users";
+export function listUsers(filters: UserFilters) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value.trim());
+  return request<UserDirectory>(users + "?" + params);
+}
+
+// 业务：身份变更只返回 204，不在客户端缓存表单或凭据。
+export function createUser(employee_id: string, profile: EmployeeProfile, password: string) {
+  return send(users, json("POST", { employee_id, ...profile, password }));
+}
+export function editUser(id: string, profile: EmployeeProfile) {
+  return send(users + "/" + encodeURIComponent(id), json("PUT", profile));
+}
+export function openAccount(id: string, manager: string, password: string) {
+  return send(users + "/" + encodeURIComponent(id) + "/account", json("POST", { manager, password }));
+}
+export function setAccountStatus(id: string, enabled: boolean) {
+  return send(users + "/" + encodeURIComponent(id) + "/status", json("PUT", { enabled }));
+}
+export function resetPassword(id: string, password: string) {
+  return send(users + "/" + encodeURIComponent(id) + "/password", json("POST", { password }));
+}
+export function changePassword(current_password: string, password: string) {
+  return send("/api/auth/password", json("POST", { current_password, password }));
+}
+
+export function revokeSessions(target: RevokeSessions) {
+  return request<RevokedSessions>("/api/admin/sessions/revoke", json("POST", target));
+}
+
+export function askAssistant(request_id: string, question: string, intent?: string, online = true) {
+  return request<AssistantReply>("/api/assistant/ask", json("POST", { request_id, question, intent, online }));
+}
+
+export function getAssistantMode() {
+  return request<{ online: boolean }>("/api/assistant/capabilities");
+}
+
+export function askFinance(body: { scope: string; question: string; request_id?: string; month?: string; online: boolean }) {
+  return request<AssistantReply>("/api/assistant/finance", json("POST", body));
 }
 
 /** 两个看板接口共用同源会话与筛选编码，未指定月份时由服务端决定企业当月。 */

@@ -109,6 +109,29 @@ class LlmTool:
             raise LlmUnavailableError("事实不符")
         return "。".join(sentences) + "。"
 
+    async def analyze_finance(self, topic: str, parts: list[str], actions: list[str]) -> str:
+        """DeepSeek 从本地已核实的事实中选重点、排顺序并匹配核查建议。"""
+        prompt = (
+            '你是财务复核助手。根据主题优先解释重要异常、环比变化及待办，'
+            '按重要性排列全部事实编号，并选出最相关的一项建议。'
+            '仅返回 JSON，如 {"order":[2,1,3],"action":1}，编号从1开始，禁止遗漏或重复。'
+        )
+        payload = json.dumps({"主题": topic, "事实": dict(enumerate(parts, 1)),
+                              "建议": dict(enumerate(actions, 1))}, ensure_ascii=False)
+        try:
+            plan = await asyncio.wait_for(self._client.assistant_completion(prompt, payload, {}), 7.6)
+        except asyncio.TimeoutError:
+            raise LlmUnavailableError("模型超时") from None
+        if not isinstance(plan, dict) or set(plan) != {"order", "action"}:
+            raise LlmUnavailableError("模型输出无效")
+        order, action = plan["order"], plan["action"]
+        if (not isinstance(order, list) or not all(type(i) is int for i in order)
+                or sorted(order) != list(range(1, len(parts) + 1))
+                or type(action) is not int or not 1 <= action <= len(actions)):
+            raise LlmUnavailableError("分析依据不完整")
+        # 金额与建议均在本地展开，模型输出不能增加或删除事实。
+        return "。".join([*(parts[i - 1] for i in order), actions[action - 1]]) + "。"
+
     # ---------------- L4 识别兜底 ----------------
 
     def extract_invoice_text(self, text: str) -> dict | None:

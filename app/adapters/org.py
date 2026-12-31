@@ -1,7 +1,5 @@
 # app/adapters/org.py —— 组织架构数据装载（#27 去硬编码）
-# 业务：单一事实源 org_data.yaml → storage.seed_org() 幂等写入 employees/approver_roles 表。
-#       每个新容器（API / worker / 测试 build_container）构造 MockUserProvider 时都会 seed 一次：
-#       更新员工档案时保留外键引用和已有角色，账号授权只在首次建号时读取。
+# 业务：org_data.yaml 只提供空库初始档案及岗位，后续变更以数据库为准。
 from pathlib import Path
 
 import yaml
@@ -23,7 +21,6 @@ def load_org_data() -> dict:
 
 
 def seed_org(storage) -> None:
-    """幂等 seed：storage 必须实现 seed_org/load_org（#27 抽象已加入 StorageProvider）"""
-    payload = load_org_data()
-    storage.seed_org(payload)
-    log_info(logger, f"组织数据 seed 完成（employees={len(payload['employees'])} roles={len(payload['roles'])}）")
+    """容器启动时检查并初始化空目录，不同步已有组织。"""
+    storage.seed_org(load_org_data())
+    log_info(logger, "组织目录初始化检查完成")

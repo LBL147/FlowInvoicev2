@@ -1,6 +1,7 @@
 import {
+  TeamOutlined, KeyOutlined,
   AppstoreOutlined, AuditOutlined, CalendarOutlined, ExperimentOutlined, FileAddOutlined, LogoutOutlined,
-  MenuFoldOutlined, MenuUnfoldOutlined, PieChartOutlined, ProfileOutlined, WalletOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, PieChartOutlined, ProfileOutlined, WalletOutlined, CommentOutlined,
 } from "@ant-design/icons";
 import { App as AntApp, Avatar, Button, Drawer, Empty, Grid, Layout, Menu } from "antd";
 import { useEffect, useRef, useState } from "react";
@@ -14,6 +15,8 @@ import { ReviewPage } from "./pages/ReviewPage";
 import { SubmitPage } from "./pages/SubmitPage";
 import type { ProcessStatus } from "./api/types";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
+import { FinanceChatPage } from "./pages/FinanceChatPage";
+import { UsersPage, UserDialog } from "./pages/UsersPage";
 
 // 作用：只在当前会话内传递列表筛选、手选申请或原单号，页面重新从授权接口读取数据。
 type Destination = {
@@ -30,12 +33,14 @@ export interface PageProps {
 
 const PAGES = [
   { key: "home", label: "工作台", icon: <AppstoreOutlined />, permission: "", Page: WorkbenchPage },
+  { key: "assistant", label: "财务助手", icon: <CommentOutlined />, permission: "", Page: FinanceChatPage },
   { key: "submit", label: "提交报销", icon: <FileAddOutlined />, permission: "reimburse.submit", Page: SubmitPage },
   { key: "review", label: "审批中心", icon: <AuditOutlined />, permission: "requests.assigned", Page: ReviewPage },
   { key: "finance", label: "出纳端", icon: <WalletOutlined />, permission: "requests.finance", Page: FinancePage },
   { key: "dashboard", label: "财务看板", icon: <PieChartOutlined />, permission: "dashboard.overview", Page: DashboardPage },
   { key: "mine", label: "我的报销", icon: <ProfileOutlined />, permission: "requests.own", Page: MyRequestsPage },
   { key: "advance", label: "事前申请", icon: <CalendarOutlined />, permission: "advance.create", Page: AdvancePage },
+  { key: "users", label: "用户管理", icon: <TeamOutlined />, permission: "system.manage", Page: UsersPage },
 ];
 
 /** 菜单与实际挂载页面使用同一份权限过滤结果，空授权不加载业务数据。 */
@@ -48,7 +53,9 @@ function Shell() {
   const [open, setOpen] = useState(false);
   const menuToggle = useRef<HTMLButtonElement>(null);
   const narrow = !Grid.useBreakpoint().lg;
-  const authorized = PAGES.some((item) => can(item.permission));
+  const [changing, setChanging] = useState(false);
+  // 业务：纯管理权限不能挂载工作台或财务助手。
+  const authorized = PAGES.some((item) => item.permission && item.permission !== "system.manage" && can(item.permission));
   const visible = PAGES.filter((item) => item.permission ? can(item.permission) : authorized);
   const selected = visible.find((item) => item.key === target.key) ?? visible[0];
   const Page = selected?.Page;
@@ -116,10 +123,14 @@ function Shell() {
             <Avatar size={36}>{user.name[0]}</Avatar>
             <div><strong>{user.name}</strong><small>{user.dept} · {user.employee_id}</small></div>
           </div>
+          <Button type="text" aria-label="修改密码" title="修改密码" icon={<KeyOutlined />} onClick={() => setChanging(true)}>
+            {!narrow && "修改密码"}
+          </Button>
           <Button type="text" aria-label="退出登录" icon={<LogoutOutlined />} loading={busy} onClick={handleLogout}>
             {narrow ? "退出" : "退出登录"}
           </Button>
         </Layout.Header>
+        {changing && <UserDialog action="change" close={() => setChanging(false)} />}
         <Layout.Content className="workspace">
           {Page ? <Page target={target} navigate={navigate} /> : <Empty description="当前账号暂无可用业务权限" />}
         </Layout.Content>

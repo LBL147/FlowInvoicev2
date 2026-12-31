@@ -13,6 +13,17 @@ class LoginRequest(BaseModel):
     password: SecretStr = Field(min_length=1, max_length=1024)
 
 
+class RevokeSessions(BaseModel):
+    """管理员只提交目标账号工号。"""
+    model_config = ConfigDict(extra="forbid")
+    employee_id: str = Field(min_length=1, max_length=128)
+
+
+class RevokedSessions(BaseModel):
+    """本次实际失效的会话数，不披露会话标识。"""
+    revoked: int
+
+
 class SessionInfo(BaseModel):
     """登录和刷新共用的当前身份，失效时间为 UTC Unix 秒。"""
     employee_id: str

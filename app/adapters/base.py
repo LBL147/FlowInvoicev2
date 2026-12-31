@@ -2,6 +2,11 @@
 # 业务：上层（tools/图）只依赖接口不依赖具体实现；真实 OA/费控/邮件网关实现即可无缝替换（docs/01 §6）
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.adapters.auth_storage import UserTransaction
 
 
 def is_todo_for(state: dict, actor: str) -> bool:
@@ -93,12 +98,28 @@ class StorageProvider(ABC):
     # ---- 组织架构（#27 去硬编码：员工/审批角色入库） ----
     @abstractmethod
     def seed_org(self, payload: dict) -> None:
-        """按工号同步员工档案，补齐审批角色，保留已有授权和外键引用。"""
+        """仅为空目录初始化员工及审批岗位，已有组织以库内数据为准。"""
         # payload 形态：{"employees": {id: {name/dept/email/manager/grade}}, "roles": {role: employee_id}}
 
     @abstractmethod
     def load_org(self) -> dict:
-        """读回组织架构（同 seed_org payload 形态），供 UserProvider 启动加载"""
+        """读回组织架构快照（同 seed_org payload 形态）。"""
+
+    @abstractmethod
+    def get_employee(self, employee_id: str) -> dict | None:
+        """按工号读取当前员工档案。"""
+
+    @abstractmethod
+    def update_employee(self, employee: dict) -> None:
+        """按固定工号保存完整档案，不改变登录账号与权限。"""
+
+    @abstractmethod
+    def get_approver_id(self, role: str) -> str | None:
+        """查询审批岗位的当前指派。"""
+
+    @abstractmethod
+    def set_approver(self, role: str, employee_id: str | None) -> None:
+        """指派审批岗位，传入 None 撤销指派。"""
 
     # ---- 身份与会话（时间为 UTC Unix 秒，存储层不接收明文口令或 Cookie） ----
     @abstractmethod
@@ -110,8 +131,29 @@ class StorageProvider(ABC):
         """取登录校验所需的账号、启用状态和密码哈希。"""
 
     @abstractmethod
-    def create_session(self, token_digest: str, employee_id: str, expires_at: int) -> None:
-        """持久化一次登录的凭据摘要和失效时间。"""
+    def initialize_admin(self, employee_id: str, password_hash: str, now: int) -> str:
+        """仅在无人占用时创建首位管理员，与审计一起提交。"""
+
+    @abstractmethod
+    def record_audit(self, now: int, actor: str, action: str, target: str, result: str, summary: str) -> None:
+        """只记录服务端确定的操作信息。"""
+
+    @abstractmethod
+    def get_login_failures(self, login_key: str) -> dict | None:
+        """读取本登录名最近的失败窗口。"""
+
+    @abstractmethod
+    def fail_login(self, login_key: str, target: str, now: int, until: int) -> None:
+        """持久化失败次数和审计事件。"""
+
+    @abstractmethod
+    def user_transaction(self, *, write: bool = False) -> AbstractContextManager["UserTransaction"]:
+        """员工、账号及其审计共用一个事务。"""
+
+    @abstractmethod
+    def create_session(self, token_digest: str, employee_id: str, expires_at: int, login_key: str, now: int,
+                       password_hash: str) -> bool:
+        """保存会话摘要、清零失败计数并审计成功登录。"""
 
     @abstractmethod
     def get_session(self, token_digest: str, now: int) -> dict | None:
@@ -120,6 +162,10 @@ class StorageProvider(ABC):
     @abstractmethod
     def revoke_session(self, token_digest: str, now: int) -> None:
         """注销指定会话，保留首次撤销时间。"""
+
+    @abstractmethod
+    def revoke_sessions(self, actor: str, employee_id: str, now: int) -> int | None:
+        """撤销目标账号所有有效会话，账号不存在时返回 None。"""
 
     # ---- 事前申请 ----
     @abstractmethod
