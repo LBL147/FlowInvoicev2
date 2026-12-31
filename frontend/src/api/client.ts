@@ -7,6 +7,8 @@ import type {
   DashboardOverview,
   DashboardQuery,
   EmployeeProfile,
+  Organization,
+  Position,
   UserDirectory,
   UserFilters,
   RequestDetail,
@@ -74,6 +76,22 @@ export async function logout() {
 }
 
 const users = "/api/admin/users";
+export function getOrganization() {
+  return request<Organization>("/api/admin/organization");
+}
+export function saveDepartment(name: string, current?: string) {
+  return send("/api/admin/departments", json("PUT", { name, current }));
+}
+export function disableDepartment(name: string) {
+  return send("/api/admin/departments/disable", json("POST", { name }));
+}
+export function setRole(id: string, role: string, grant: boolean) {
+  return send(users + "/" + encodeURIComponent(id) + "/roles", json("PUT", { role, grant }));
+}
+export function assignPosition(role: Position["role"], employee_id: string) {
+  return send("/api/admin/assignments", json("PUT", { role, employee_id }));
+}
+
 export function listUsers(filters: UserFilters) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value.trim());

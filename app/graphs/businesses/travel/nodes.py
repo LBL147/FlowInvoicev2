@@ -6,6 +6,7 @@ from datetime import date
 from app.core.logging import get_logger, log_warning
 from app.core.money import INF, to_money
 from app.graphs.batch import run_process_batch
+from app.shared.users import UserConflict, approval_route
 from app.shared.risk import build_risk_report
 from app.shared.policies.errors import AdvanceAmbiguousError, AdvanceMissingError
 
@@ -269,21 +270,14 @@ def build_travel_nodes(container):
         )
         # 业务：直属上级因人而异。仅在首次构链时解析组织，后续复核、终审和通知均读本单快照。
         employee_id = state["invoice_input"]["employee_id"]
-        chain = []
-        for index, role in enumerate(rule["chain"]):
-            try:
-                person = users.get_manager(employee_id) if index == 0 else users.get_approver(role)
-            except KeyError:
-                person = None
-            # 作用：组织异常沿用业务退回出口，让提交管线释放本单票号，补正后可原票重提。
-            approver_id = (person or {}).get("id")
-            if not approver_id or approver_id == employee_id:
-                reason = f"未配置有效的{role}" if not approver_id else f"申请人不能担任本单的{role}"
-                result = _returned(state, "invalid_approver", reason, f"请联系管理员补正{role}配置后重新提交")
-                container.notify_tool.notify_submitter(state["request_id"], {**state, **result})
-                return {**result, "current_step": "done", "approval_chain": []}
-            chain.append({"role": role, **person})
-        return {"approval_chain": chain}
+        try:
+            return {"approval_chain": approval_route(container.storage, employee_id, rule["chain"])}
+        except UserConflict as exc:
+            # 业务：沿用补正出口，释放票号，避免停用、重复或无权人员收到新待办。
+            role = str(exc)
+            result = _returned(state, "invalid_approver", f"未配置有效的{role}", f"请联系管理员补正{role}配置后重新提交")
+            container.notify_tool.notify_submitter(state["request_id"], {**state, **result})
+            return {**result, "current_step": "done", "approval_chain": []}
 
     return {
         "process_batch": process_batch,

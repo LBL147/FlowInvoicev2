@@ -934,7 +934,7 @@ def test_similar_visibility_and_payment(client, server, similar, api_batch):
     tax = "91310000ABCDEF1234"
     first = similar(("AUTH-A", 1100, "原名客运有限公司", tax.lower(), 0))
     assert not _r01(first)
-    with edit_employee(storage, "1001", manager="2003"):
+    with edit_employee(storage, "1001", manager="2003", dept="研发部"):
         second = similar(("AUTH-B", 1000, "新名交通有限公司", tax, 0))
     a, b = first["request_id"], second["request_id"]
     path_a, path_b = "/api/requests/" + a, "/api/requests/" + b

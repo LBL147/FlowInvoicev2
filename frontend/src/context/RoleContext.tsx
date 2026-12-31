@@ -59,6 +59,38 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   }, [user]);
 
   useEffect(() => {
+    if (!user) return;
+    // 业务：每次请求已由服务端实时鉴权。可见页面同步菜单和档案，撤权后同时卸载旧详情。
+    const controller = new AbortController();
+    let pending = false;
+    async function sync() {
+      if (!user || pending || document.hidden) return;
+      pending = true;
+      try {
+        const next = await getMe(controller.signal);
+        if (controller.signal.aborted) return;
+        if (next.employee_id !== user.employee_id || next.csrf_token !== user.csrf_token) {
+          window.location.reload();
+        } else if (next.name !== user.name || next.dept !== user.dept ||
+          next.roles.join() !== user.roles.join() || next.permissions.join() !== user.permissions.join()) {
+          restore(next);
+        }
+      } catch {
+        // 网络短暂中断保留表单，401 由统一请求层结束会话。
+      } finally {
+        pending = false;
+      }
+    }
+    const timer = window.setInterval(sync, 5000);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [user]);
+
+  useEffect(() => {
     // 作用：同源标签共享 Cookie，换人时只广播变更事件，其他页面重新取 me。
     const channel = new BroadcastChannel("flowinvoice-session");
     tabs.current = channel;
@@ -95,7 +127,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   }
   return (
     <RoleContext.Provider value={{ user, can: (permission) => user.permissions.includes(permission), signOut, sessionEnded }}>
-      <AntApp>{children}</AntApp>
+      <AntApp key={user.permissions.join()}>{children}</AntApp>
     </RoleContext.Provider>
   );
 }

@@ -30,6 +30,11 @@ class NotifyTool:
         )
         self._provider.send(request_id, first["role"], title, content)
 
+    def notify_leader(self, request_id: str, leader: dict) -> None:
+        """终审人未留邮箱时按审批链快照送达站内通知。"""
+        self._provider.send(request_id, leader["role"], f"报销单 {request_id} 待终审",
+                            f"待终审人 {leader['name']}（{leader['id']}），请进入审批中心处理。")
+
     def notify_submitter(self, request_id: str, state: dict) -> None:
         """通知报销人退回原因（可重提）"""
         reason = state.get("return_reason", {})

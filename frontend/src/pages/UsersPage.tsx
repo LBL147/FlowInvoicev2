@@ -1,11 +1,12 @@
 import { CheckCircleOutlined, MinusCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Card, Empty, Form, Input, Modal, Select, Space, Table, Tag } from "antd";
+import { Alert, App, Button, Card, Empty, Form, Input, Modal, Select, Space, Table, Tabs, Tag } from "antd";
 import { useCallback, useState } from "react";
 import { changePassword, createUser, editUser, listUsers, openAccount, resetPassword, setAccountStatus } from "../api/client";
 import type { EmployeeProfile, ManagedUser, UserDirectory, UserFilters } from "../api/types";
 import { Retry } from "../components/RequestTable";
 import { useRecords } from "../components/useRecords";
 import { useRole } from "../context/RoleContext";
+import { OrganizationPanel, RoleDialog } from "./OrganizationPanel";
 import "./users.css";
 
 const states = {
@@ -27,6 +28,16 @@ const options = (values?: string[]) => values?.map(value => ({ label: value, val
 
 /** 列表只接收档案投影。未开户、已停用与已启用各自提供可用操作。 */
 export function UsersPage() {
+  const [section, select] = useState("员工管理");
+  return <>
+    <Tabs activeKey={section} onChange={select}
+      items={["员工管理", "部门管理", "角色与权限", "审批指派"].map(label => ({ label, key: label }))} />
+    {section === "员工管理" ? <Employees /> : <OrganizationPanel section={section} />}
+  </>;
+}
+
+function Employees() {
+  const [roles, setRoles] = useState<ManagedUser>();
   const { user } = useRole();
   const [filters, setFilters] = useState<UserFilters>({});
   const [form] = Form.useForm<UserFilters>();
@@ -55,7 +66,7 @@ export function UsersPage() {
           </Space>
         </Form>
         {error ? <Retry error={error} reload={reload} /> :
-          <Table<ManagedUser> rowKey="id" dataSource={data?.items} loading={loading} scroll={{ x: 850 }}
+          <Table<ManagedUser> rowKey="id" dataSource={data?.items} loading={loading} scroll={{ x: 940 }}
             pagination={{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }}
             locale={{ emptyText: loading ? null : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的员工" /> }}
             columns={[
@@ -67,12 +78,13 @@ export function UsersPage() {
                 const state = states[row.status];
                 return <Tag color={state.color} icon={state.icon}>{state.label}</Tag>;
               } },
-              { title: "操作", width: 245, render: (_, row) => (
+              { title: "操作", width: 306, render: (_, row) => (
                 <Space size="middle">
                   <Button type="link" onClick={() => setOperation({ action: "edit", row })}>编辑</Button>
                   {row.status === "unopened" ?
                     <Button type="link" onClick={() => setOperation({ action: "open", row })}>开通账号</Button> :
                     <>
+                      <Button type="link" onClick={() => setRoles(row)}>角色</Button>
                       {row.id !== user.employee_id &&
                         <Button type="link" onClick={() => setOperation({ action: "reset", row })}>重置密码</Button>}
                       {row.status === "enabled" ?
@@ -83,6 +95,7 @@ export function UsersPage() {
               ) },
             ]} />}
       </Card>
+      {roles && <RoleDialog row={roles} close={() => setRoles(undefined)} reload={reload} />}
       {operation && data && <UserDialog {...operation} directory={data} reload={reload} close={() => setOperation(undefined)} />}
     </div>
   );
@@ -103,7 +116,9 @@ export function UserDialog(props: DialogProps) {
   const profile = action === "create" || action === "edit";
   const opening = action === "create" || action === "open";
   const hasPassword = opening || action === "reset" || action === "change";
-  const managers = directory?.managers.filter(m => m.id !== row?.id).map(m => ({ value: m.id, label: m.name + " · " + m.id }));
+  const dept = Form.useWatch("dept", form) ?? row?.dept;
+  const managers = directory?.managers.filter(m => m.id !== row?.id && m.dept === dept)
+    .map(m => ({ value: m.id, label: m.name + " · " + m.id }));
 
   async function submit(values: Fields) {
     if (busy) return;
@@ -133,7 +148,7 @@ export function UserDialog(props: DialogProps) {
         sessionEnded("账号已停用");
         return;
       }
-      message.success(titles[action] + "成功");
+      message.success({ key: "management", content: titles[action] + "成功" });
       close();
       if (row?.id === user.employee_id && action === "edit") window.location.reload();
       else props.reload();
@@ -165,12 +180,13 @@ export function UserDialog(props: DialogProps) {
               <Input maxLength={64} />
             </Form.Item>
             <Form.Item name="dept" label="部门" rules={[{ required: true, message: "请选择部门" }]}>
-              <Select options={options(directory?.departments)} placeholder="选择已有部门" />
+              <Select options={options(directory?.departments)} placeholder="选择已有部门" onChange={() => form.setFieldValue("manager", undefined)} />
             </Form.Item>
           </>}
           {(profile || opening) && <Form.Item name="manager" label="直属上级"
             rules={[{ required: opening || row?.needs_manager, message: "请选择直属上级" }]}>
-            <Select showSearch optionFilterProp="label" allowClear options={managers} placeholder="选择复核人" />
+            <Select showSearch optionFilterProp="label" allowClear options={managers} disabled={!dept || busy}
+              notFoundContent="请先调入已获授权的复核人" placeholder="选择同部门复核人" />
           </Form.Item>}
           {profile && <>
             <Form.Item name="grade" label="职级"><Select allowClear options={options(directory?.grades)} placeholder="选择职级" /></Form.Item>

@@ -14,7 +14,8 @@ delete env.DEEPSEEK_API_KEY;
 env.FLOWINVOICE_LLM_API_KEY = "";
 const assistant = process.argv.includes("--assistant");
 const rehearsal = process.argv.includes("--rehearse");
-const users = process.argv.includes("--users");
+const organization = process.argv.includes("--organization");
+const users = organization || process.argv.includes("--users");
 if (users) assert.ok(process.env.PYTHON_DOTENV_DISABLED === "1" && !process.argv.includes("--online"));
 const dashboard = rehearsal || process.argv.includes("--dashboard");
 if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && process.env.PYTHON_DOTENV_DISABLED === "1");
@@ -858,7 +859,7 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = (users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
+  const name = (organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
   const created = spawnSync(python, [...seed, "--batch", name, "--with-accounts", ...(dashboard ? ["--with-dashboard"] : [])],
@@ -868,7 +869,7 @@ async function main() {
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve(users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
+  const evidence = path.resolve(organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
@@ -912,7 +913,7 @@ async function main() {
     browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
       args: rehearsal || users ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
     if (users) return await require("./browser_users.cjs")({
-      browser, base, output, restart, adminPassword, directory: path.resolve(root, batch),
+      browser, base, output, restart, adminPassword, organization, password, directory: path.resolve(root, batch),
       step: value => { step = value; },
     });
     await verify(browser, path.resolve(root, batch), output, restart);
@@ -928,6 +929,6 @@ async function main() {
 main().catch((error) => {
   if (rehearsal) console.error(error.message.match(/net::ERR_[A-Z_]+/)?.[0] ?? "S14");
   // 作用：浏览器原始异常可能包含表单值，只输出失败阶段与代码位置。
-  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
+  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(organization|users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
   process.exitCode = 1;
 });

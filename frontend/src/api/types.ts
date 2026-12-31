@@ -20,7 +20,22 @@ export interface EmployeeProfile {
   grade: string | null;
   manager: string | null;
 }
+interface Candidate { id: string; name: string; dept: string }
+export interface Department { name: string; count: number; enabled: boolean }
+export interface Position {
+  role: "总经理" | "财务";
+  current: string | null;
+  name: string | null;
+  candidates: Candidate[];
+}
+export interface Organization {
+  departments: Department[];
+  positions: Position[];
+  matrix: { code: string; name: string; permissions: string[] }[];
+  permissions: Record<string, string>;
+}
 export interface ManagedUser extends EmployeeProfile {
+  roles: string[];
   id: string;
   manager_name: string | null;
   needs_manager: boolean;
@@ -30,7 +45,7 @@ export interface UserDirectory {
   items: ManagedUser[];
   departments: string[];
   grades: string[];
-  managers: { id: string; name: string }[];
+  managers: Candidate[];
 }
 export type UserFilters = Partial<Record<"employee_id" | "name" | "dept" | "status", string>>;
 

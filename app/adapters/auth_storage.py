@@ -9,6 +9,13 @@ from app.adapters.base import StorageProvider
 
 # 作用：员工建表后追加身份表。两库均用 UTC 秒，避免本地时区和字符串比较差异。
 AUTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS departments (
+    name TEXT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+INSERT INTO departments (name)
+    SELECT DISTINCT dept FROM employees WHERE dept IS NOT NULL AND TRIM(dept) <> ''
+    ON CONFLICT(name) DO NOTHING;
 CREATE TABLE IF NOT EXISTS auth_accounts (
     employee_id   TEXT PRIMARY KEY REFERENCES employees(id),
     login_name    TEXT NOT NULL UNIQUE,
@@ -98,6 +105,42 @@ class UserTransaction:
         row = self._execute("SELECT employee_id FROM approver_roles WHERE role = ?", (role,)).fetchone()
         return row["employee_id"] if row else None
 
+    def departments(self) -> dict[str, bool]:
+        """空部门及停用部门独立于员工目录保存。"""
+        return {r["name"]: bool(r["enabled"]) for r in self._execute(
+            "SELECT name, enabled FROM departments ORDER BY name")}
+
+    def save_department(self, current: str | None, name: str | None):
+        """改名只同步当前档案，保留业务表中的历史部门快照。"""
+        if current is None:
+            self._execute("INSERT INTO departments (name) VALUES (?)", (name,))
+        elif name is None:
+            self._execute("UPDATE departments SET enabled=FALSE WHERE name=?", (current,))
+        else:
+            self._execute("UPDATE departments SET name=? WHERE name=?", (name, current))
+            self._execute("UPDATE employees SET dept=? WHERE dept=?", (name, current))
+
+    def change_role(self, target: str, role: str, grant: bool):
+        """仅修改指定的角色关系，会话联查即时生效。"""
+        sql = ("INSERT INTO account_roles (employee_id, role_code) VALUES (?, ?)" if grant else
+               "DELETE FROM account_roles WHERE employee_id=? AND role_code=?")
+        self._execute(sql, (target, role))
+
+    def set_approver(self, role: str, employee_id: str | None) -> None:
+        """保存或撤销岗位指派，不授予账号权限。"""
+        if employee_id is None:
+            self._execute("DELETE FROM approver_roles WHERE role = ?", (role,))
+            return
+        # 作用：两库的岗位表均无外键，直接按现有档案指派，避免悬空工号。
+        assigned = self._execute(
+            """INSERT INTO approver_roles (role, employee_id)
+               SELECT ?, id FROM employees WHERE id = ?
+               ON CONFLICT(role) DO UPDATE SET employee_id=excluded.employee_id""",
+            (role, employee_id),
+        )
+        if not assigned.rowcount:
+            raise KeyError(f"员工不存在: {employee_id}")
+
     def save_profile(self, employee_id: str, profile: dict, *, create: bool = False):
         """工号只用于新建或定位，更新时保留所有业务外键。"""
         sql = ("INSERT INTO employees (name, dept, manager, email, grade, id) VALUES (?, ?, ?, ?, ?, ?)"
@@ -164,6 +207,8 @@ class IdentityStorage(StorageProvider):
                        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
                     (emp["id"], emp["name"], emp.get("dept"), emp.get("email"), emp.get("manager"), emp.get("grade")),
                 )
+            execute("INSERT INTO departments (name) SELECT DISTINCT dept FROM employees "
+                    "WHERE TRIM(dept) <> '' ON CONFLICT(name) DO NOTHING")
             for role, employee_id in payload["roles"].items():
                 execute(
                     "INSERT INTO approver_roles (role, employee_id) VALUES (?, ?) ON CONFLICT(role) DO NOTHING",
@@ -197,20 +242,9 @@ class IdentityStorage(StorageProvider):
             return tx.approver(role)
 
     def set_approver(self, role: str, employee_id: str | None) -> None:
-        """保存或撤销岗位指派，不授予账号权限。"""
-        with self._identity_db() as execute:
-            if employee_id is None:
-                execute("DELETE FROM approver_roles WHERE role = ?", (role,))
-                return
-            # 作用：两库的岗位表均无外键，直接按现有档案指派，避免悬空工号。
-            assigned = execute(
-                """INSERT INTO approver_roles (role, employee_id)
-                   SELECT ?, id FROM employees WHERE id = ?
-                   ON CONFLICT(role) DO UPDATE SET employee_id=excluded.employee_id""",
-                (role, employee_id),
-            )
-            if not assigned.rowcount:
-                raise KeyError(f"员工不存在: {employee_id}")
+        """维护模拟 OA 岗位，管理接口在同一事务内另做校验及审计。"""
+        with self.user_transaction(write=True) as tx:
+            tx.set_approver(role, employee_id)
 
     def seed_accounts(self, accounts: dict[str, tuple[str, list[str]]]) -> None:
         """把工号作为初始登录名，账号和首次授权在同一事务落库。"""
@@ -254,6 +288,7 @@ class IdentityStorage(StorageProvider):
                 (employee_id, employee_id),
             )
             if created.rowcount:
+                execute("INSERT INTO departments (name) VALUES ('系统管理') ON CONFLICT(name) DO NOTHING")
                 execute(
                     """INSERT INTO auth_accounts (employee_id, login_name, password_hash, updated_at)
                        VALUES (?, ?, ?, ?)""", (employee_id, employee_id, password_hash, now),

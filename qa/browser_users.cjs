@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 
-module.exports = async function verifyUsers({ browser, base, output, restart, adminPassword, directory, step }) {
+module.exports = async function verifyUsers({ browser, base, output, restart, adminPassword, directory, step, organization, password }) {
   const secret = () => randomBytes(20).toString("hex");
   const id = randomBytes(5).toString("hex");
   const first = secret(), second = secret(), third = secret(), opened = secret();
@@ -81,6 +81,10 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
   await login(admin, "9001", adminPassword);
   await visible(row("9001"));
   assert.deepEqual(await admin.getByRole("menuitem").allTextContents(), ["用户管理"]);
+  if (organization) return require("./browser_organization.cjs")({
+    admin, employee, base, directory, output, restart, step, password, errors, db, before, history,
+    button, field, modal, visible, row, text, device, login, choose, setPassword, confirm, secret,
+  });
   checks.push("管理员仅用户管理");
   step("新建与重复工号");
   await add();

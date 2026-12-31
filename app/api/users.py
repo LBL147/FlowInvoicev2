@@ -73,6 +73,63 @@ def user_service(request: Request) -> UserService:
 Service = Annotated[UserService, Depends(user_service)]
 
 
+class Department(BaseModel):
+    """提供原名时改名，省略原名时新建。"""
+    model_config = ConfigDict(extra="forbid")
+    current: Label | None = None
+    name: Label
+
+
+class DisableDepartment(BaseModel):
+    """按当前名称停用。"""
+    model_config = ConfigDict(extra="forbid")
+    name: Label
+
+
+class RoleChange(BaseModel):
+    """单次仅改变一项内置授权。"""
+    model_config = ConfigDict(extra="forbid")
+    role: Label
+    grant: StrictBool
+
+
+class Assignment(BaseModel):
+    """公司级岗位和对应工号。"""
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["总经理", "财务"]
+    employee_id: EmployeeId
+
+
+@router.get("/api/admin/organization")
+def organization(admin: Admin, service: Service) -> dict:
+    """获取部门、权限矩阵和实际指派。"""
+    return service.organization()
+
+
+@router.put("/api/admin/departments", status_code=204)
+def department(body: Department, admin: Admin, service: Service) -> None:
+    """创建或重命名部门。"""
+    service.department(admin.employee_id, body.current, body.name)
+
+
+@router.post("/api/admin/departments/disable", status_code=204)
+def disable_department(body: DisableDepartment, admin: Admin, service: Service) -> None:
+    """停用无员工的部门。"""
+    service.department(admin.employee_id, body.name, None)
+
+
+@router.put("/api/admin/users/{target}/roles", status_code=204)
+def change_role(target: EmployeeId, body: RoleChange, admin: Admin, service: Service) -> None:
+    """授予或撤销内置角色。"""
+    service.role(admin.employee_id, target, body.role, body.grant)
+
+
+@router.put("/api/admin/assignments", status_code=204)
+def assign(body: Assignment, admin: Admin, service: Service) -> None:
+    """调整实际终审或付款人员。"""
+    service.assign(admin.employee_id, body.role, body.employee_id)
+
+
 @router.get("/api/admin/users")
 def list_users(admin: Admin, service: Service, employee_id: str = "", name: str = "", dept: str = "",
                status: Literal["", "enabled", "disabled", "unopened"] = "") -> dict:

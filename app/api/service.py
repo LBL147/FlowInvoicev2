@@ -12,6 +12,7 @@ from app.core.logging import get_logger, log_error, log_info, log_warning, set_l
 from app.core.status import SubmissionStatus
 from app.shared.access import Principal, allowed_actions, can_read_original, can_read_request
 from app.shared.analytics import BUSINESS_TZ
+from app.shared.users import routing_lock
 
 logger = get_logger("api.service")
 
@@ -143,21 +144,23 @@ def run_submit_pipeline(container: Container, invoice_inputs: dict | list[dict],
         "process_status": "in_review",
     }
     config = {"configurable": {"thread_id": request_id}}
-    try:
-        result = _run(container.graph, initial, config)
-    except Exception as exc:
-        # 业务：图执行中途异常（非业务退回）——verify 节点可能已把票号入池（active），异常路径若不清理
-        #       该票号残留占用 → 报销人被误判"重复提交"无法重提。异常同样要释放（幂等：无 active 则 no-op）
-        log_error(logger, "报销提交异常，清理发票池占用", error=str(exc))
-        container.storage.release_invoice(request_id)
-        raise
-    result = _stamp_pause(result)  # #62：挂起即记 SLA 锚点（审批节拍自此刻计）
-    container.storage.upsert_request(
-        request_id,
-        _clean_state(result),
-        result.get("process_status", "in_review"),
-        result.get("current_step", ""),
-    )
+    # 业务：管理端检查在途责任时，构链和待办落库必须同时可见。
+    with routing_lock:
+        try:
+            result = _run(container.graph, initial, config)
+        except Exception as exc:
+            # 业务：图执行中途异常（非业务退回）——verify 节点可能已把票号入池（active），异常路径若不清理
+            #       该票号残留占用 → 报销人被误判"重复提交"无法重提。异常同样要释放（幂等：无 active 则 no-op）
+            log_error(logger, "报销提交异常，清理发票池占用", error=str(exc))
+            container.storage.release_invoice(request_id)
+            raise
+        result = _stamp_pause(result)  # #62：挂起即记 SLA 锚点（审批节拍自此刻计）
+        container.storage.upsert_request(
+            request_id,
+            _clean_state(result),
+            result.get("process_status", "in_review"),
+            result.get("current_step", ""),
+        )
     _release_invoice_on_terminal(container, request_id, result)
     _reserve_advance_on_terminal(container, result)
     # 作用：提交结果落日志——退回（业务失败）与挂起（成功待审）区分记录，失败原因已由退回节点分类

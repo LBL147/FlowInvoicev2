@@ -90,7 +90,9 @@ def allowed_actions(user: Principal, state: dict, users: UserProvider) -> list[s
             return ["resubmit"]
     elif status == "approved" and "payment.confirm" in user.permissions:
         try:
-            if users.get_approver("财务")["id"] == actor:
+            if (users.get_approver("财务")["id"] == actor
+                    and actor != (state.get("invoice_input") or {}).get("employee_id")
+                    and all(node.get("id") != actor for node in state.get("approval_chain") or [])):
                 return ["pay"]
         except KeyError:
             return []  # 业务：缺少财务映射时仍可查单，不开放付款。
