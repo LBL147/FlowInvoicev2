@@ -11,6 +11,20 @@ from app.adapters.base import StorageProvider
 
 # 作用：员工建表后追加身份表。两库均用 UTC 秒，避免本地时区和字符串比较差异。
 AUTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS travel_versions (
+    revision INTEGER PRIMARY KEY,
+    version TEXT NOT NULL UNIQUE,
+    effective_at BIGINT NOT NULL,
+    actor TEXT NOT NULL,
+    restored_from TEXT REFERENCES travel_versions(version),
+    policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS travel_drafts (
+    actor TEXT PRIMARY KEY,
+    base TEXT NOT NULL REFERENCES travel_versions(version),
+    draft_id TEXT NOT NULL,
+    policy TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS departments (
     name TEXT PRIMARY KEY,
     enabled BOOLEAN NOT NULL DEFAULT TRUE
@@ -119,6 +133,43 @@ class UserTransaction:
             if role:
                 user["roles"].append(role)
         return users
+
+    def travel_history(self) -> list[dict]:
+        """按提交顺序读版本，同秒生效也能区分先后。"""
+        return [dict(row) for row in self._execute("SELECT * FROM travel_versions ORDER BY revision DESC").fetchall()]
+
+    def travel_version(self, version: str | None = None) -> dict | None:
+        """未指定版本时仅取最新一条，历史解释按版本精确取回。"""
+        if version is None:
+            row = self._execute("SELECT * FROM travel_versions ORDER BY revision DESC LIMIT 1").fetchone()
+        else:
+            row = self._execute("SELECT * FROM travel_versions WHERE version=?", (version,)).fetchone()
+        return dict(row) if row else None
+
+    def initial_version(self) -> str | None:
+        """兼容无版本标识的存量催办和排队任务。"""
+        row = self._execute("SELECT version FROM travel_versions WHERE revision=1").fetchone()
+        return row["version"] if row else None
+
+    def append_policy(self, revision: int, policy: dict, now: int, actor: str, restored_from=None):
+        """追加完整制度快照，历史版本不执行更新。"""
+        self._execute(
+            "INSERT INTO travel_versions (revision,version,effective_at,actor,restored_from,policy) VALUES (?,?,?,?,?,?)",
+            (revision, policy["policy_version"], now, actor, restored_from, json.dumps(policy, ensure_ascii=False)),
+        )
+
+    def travel_draft(self, actor: str, base: str) -> dict | None:
+        """旧基线草稿不可用于发布。"""
+        row = self._execute("SELECT draft_id,policy FROM travel_drafts WHERE actor=? AND base=?", (actor, base)).fetchone()
+        return dict(row) if row else None
+
+    def save_draft(self, actor: str, base: str, policy: dict):
+        """每次保存替换本人草稿标识，避免误发另一窗口刚改过的内容。"""
+        self._execute(
+            """INSERT INTO travel_drafts (actor,base,draft_id,policy) VALUES (?,?,?,?)
+               ON CONFLICT(actor) DO UPDATE SET base=excluded.base,draft_id=excluded.draft_id,policy=excluded.policy""",
+            (actor, base, uuid4().hex, json.dumps(policy, ensure_ascii=False)),
+        )
 
     def pending(self):
         """仅在人员变更时检查未结业务，兼容 SQLite 文本和 PostgreSQL JSONB。"""

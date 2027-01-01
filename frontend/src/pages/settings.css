@@ -1,0 +1,21 @@
+.rule-preview { display: grid; gap: 16px; margin: 16px 0; overflow-wrap: anywhere; }
+.rule-values, .rule-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.rule-values { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.rule-values > div { background: var(--ant-color-fill-quaternary); padding: 12px; border-radius: var(--ant-border-radius); }
+.rule-values strong { display: block; margin-top: 4px; font-size: 18px; color: var(--ant-color-primary); }
+.rule-values small { color: var(--ant-color-text-secondary); }
+.rule-preview .money { display: inline-block; }
+.rule-examples { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.rule-examples .money { margin-right: 6px; }
+.rule-inputs .ant-input-number-affix-wrapper { width: 100%; }
+.rule-inputs .ant-input-number-input { font-variant-numeric: tabular-nums; text-align: right; padding-right: 30px; }
+@media (max-width: 991px) {
+  .rule-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rule-values strong { font-size: 16px; }
+  .rule-values .money { white-space: normal; }
+}
+@media (max-width: 575px) {
+  .rule-inputs { grid-template-columns: minmax(0, 1fr); }
+  .rule-examples { flex-direction: column; }
+  .settings .ant-collapse-header-text { min-width: 0; }
+}

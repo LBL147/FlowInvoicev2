@@ -115,7 +115,7 @@ module.exports = async function verifyUsers({ browser, base, output, restart, ad
   await visible(row("9001"));
   await visible(text(admin.locator("nav"), "系统管理"));
   assert.deepEqual(await admin.getByRole("menuitem").allTextContents(),
-    ["用户管理", "部门管理", "角色与权限", "审批指派", "审计日志"]);
+    ["用户管理", "部门管理", "角色与权限", "审批指派", "系统设置", "审计日志"]);
   if (audit) return require("./browser_audit.cjs")({
     admin, employee, base, output, restart, step, password, errors, db, id, add, modal, button, visible, row,
     text, device, login, choose, confirm, secret, outages,

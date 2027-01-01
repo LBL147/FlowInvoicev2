@@ -185,8 +185,11 @@ def explain_check(detail: dict, rule: str, policy: dict, rag: PolicyRagTool) -> 
 
 def explain(detail: dict, question: str, intent: str | None, policies, rag: PolicyRagTool) -> Explanation:
     """将自由输入归为本地意图。原始问句、人员、单号、票号及路径均不交给模型。"""
-    policy = policies.load("travel")
-    if detail.get("policy_version") != policy["policy_version"]:
+    try:
+        version = detail.get("policy_version")
+        policy = policies.load("travel", version) if version else {}
+    except FileNotFoundError:
+        # 业务：版本不明时不引用当前制度替旧单作解释。
         policy = {}
     if intent == "explain_amount" or re.search("进入审批|只报|入审合计", question):
         return get_request_facts(detail, bool(re.search("怎么算|算式|明细|构成", question)))

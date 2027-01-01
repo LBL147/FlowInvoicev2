@@ -14,6 +14,7 @@ from app.shared.access import ADMIN_ID, LOGIN_FAILURE_LIMIT
 from app.shared.analytics import BUSINESS_TZ
 from app.shared.audit import list_audit
 from qa.test_auth import login
+from qa.test_settings import publish_and_restore
 from qa.test_organization import ASSIGN, DEPT, DISABLE, role
 from qa.test_users import CHANGE, PROFILE, USERS, directory, sign_in
 
@@ -56,6 +57,7 @@ def test_permissions_and_parameters(directory):
 def test_identity_and_organization(directory):
     app, admin, _, pw = directory
     app.include_router(admin_router)
+    publish_and_restore(admin)
     # 业务：导出接入身份审计，使用真实财务会话覆盖新增操作类型。
     app.include_router(dashboard_router)
     finance = sign_in(app, "3001", pw)
@@ -86,6 +88,8 @@ def test_identity_and_organization(directory):
     assert admin.put(ASSIGN, json=dict(role="总经理", employee_id="1002")).status_code == 204
     data = query(admin, size=100)
     rows = data["items"]
+    assert {r["action"]: r["target"] for r in rows if r["action"].startswith("policy.")} == {
+        "policy.draft": "travel-demo-v1", "policy.publish": "travel-v2", "policy.restore": "travel-v3"}
     assert data["total"] == query(admin)["total"] == len(rows)
     assert {"success", "failed", "limited"} == {r["result"] for r in rows if r["action"] == "login"}
     assert {r["action"] for r in rows} >= set(data["actions"]) - {

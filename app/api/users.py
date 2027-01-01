@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, String
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import SESSION_COOKIE, CurrentUser, SessionInfo, get_admin
+from app.core import config
+from app.shared.policies.versions import Parameters, change_policy, settings
 from app.shared.audit import ACTIONS, RESULTS, list_audit
 from app.shared.users import UserConflict, UserService
 
@@ -77,6 +79,49 @@ def user_service(request: Request) -> UserService:
 
 
 Service = Annotated[UserService, Depends(user_service)]
+
+
+class PolicyBase(BaseModel):
+    """所有写请求须指明当前页面所依据的生效版。"""
+    model_config = ConfigDict(extra="forbid")
+    base: Label
+
+
+class PolicyDraft(PolicyBase):
+    draft_id: Label | None
+    values: Parameters
+
+
+class PolicyPublish(PolicyBase):
+    draft_id: Label
+
+
+class PolicyRestore(PolicyBase):
+    restore: Label
+
+
+@router.get("/api/admin/settings")
+def read_settings(admin: Admin, service: Service) -> dict:
+    """仅返回模型是否配置，不提供私有配置或连接信息。"""
+    return {**settings(service.storage, admin.employee_id), "model_configured": bool(config.LLM_API_KEY)}
+
+
+@router.put("/api/admin/settings/draft", status_code=204)
+def save_draft(body: PolicyDraft, admin: Admin, service: Service) -> None:
+    """保存本人草稿，读取设置即可预览。"""
+    change_policy(service, admin.employee_id, body.base, draft_id=body.draft_id, values=body.values)
+
+
+@router.post("/api/admin/settings/publish", status_code=204)
+def publish(body: PolicyPublish, admin: Admin, service: Service) -> None:
+    """只接受已保存的草稿。"""
+    change_policy(service, admin.employee_id, body.base, draft_id=body.draft_id)
+
+
+@router.post("/api/admin/settings/restore", status_code=204)
+def restore_policy(body: PolicyRestore, admin: Admin, service: Service) -> None:
+    """回退也产生新的生效版。"""
+    change_policy(service, admin.employee_id, body.base, restore=body.restore)
 
 
 class AuditQuery(BaseModel):

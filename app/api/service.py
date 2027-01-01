@@ -132,9 +132,14 @@ def run_submit_pipeline(container: Container, invoice_inputs: dict | list[dict],
     # 作用：取出请求级快照，避免复制进每张票。旧任务缺失时不推测历史部门。
     inputs[0] = dict(inputs[0])
     department = inputs[0].pop("employee_dept_snapshot", None)
+    # 业务：升级前已入队的差旅任务仍按初始 YAML 版本重放。
+    version = inputs[0].pop("policy_version", None)
+    if not version and inputs[0].get("direction") == "travel":
+        version = container.policies.initial_version
     set_log_context(request_id=request_id)
     log_info(logger, "报销提交：启动图执行", business_type=(inputs[0] or {}).get("direction", ""), tickets=len(inputs))
     initial = {
+        "policy_version": version,
         "employee_dept_snapshot": department,
         "request_id": request_id,
         # 兼容镜像：invoice_input = 首票 meta（请求级共享字段源：employee/direction/mode/app_id/purpose）
@@ -231,6 +236,9 @@ def start_reimbursement(container: Container, invoice_inputs: dict | list[dict],
     snapshot = list(_as_inputs(invoice_inputs))
     employee = container.users.get_employee(snapshot[0]["employee_id"])
     snapshot[0] = {**snapshot[0], "employee_dept_snapshot": employee.get("dept")}
+    # 业务：在入队前冻结制度，审批、异步重试和超时扫描均按受理版本执行。
+    if snapshot[0].get("direction") in container.businesses:
+        snapshot[0]["policy_version"] = container.policies.load(snapshot[0]["direction"])["policy_version"]
     if not ASYNC_ENABLED:
         return run_submit_pipeline(container, snapshot, request_id)
     # 先落任务行（快照=原始输入，worker 失败可重放），再投递——worker 领单依赖该行已存在

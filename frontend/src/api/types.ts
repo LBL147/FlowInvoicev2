@@ -252,6 +252,32 @@ export interface RiskItem {
   }[] | null;
 }
 
+export interface RuleValues {
+  approval_threshold: string;
+  hotel_daily_limit: string;
+  approval_sla_hours: number;
+  approval_escalate_hours: number;
+  basis: string;
+}
+
+export interface RulePreview {
+  values: RuleValues;
+  examples: { amount: string; roles: string[] }[];
+}
+
+export interface RuleVersion extends RulePreview {
+  version: string;
+  effective_at: string;
+  actor: string;
+  restored_from: string | null;
+}
+
+export interface Settings {
+  model_configured: boolean;
+  history: RuleVersion[];
+  draft: (RulePreview & { draft_id: string }) | null;
+}
+
 export interface RiskReport {
   review_count: number;
   notice_count: number;
@@ -263,6 +289,9 @@ export interface RiskReport {
     exception: string;
     clause_refs: Record<string, string>;
     hotel_daily_limit: number;
+    basis?: string;
+    approval_sla_hours?: number;
+    approval_escalate_hours?: number;
     grade_max_rail_seat: Record<string, string>;
     rail_seat_classes: string[];
     invoice_reimburse_deadline_days: number;

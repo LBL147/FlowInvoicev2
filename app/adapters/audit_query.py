@@ -24,7 +24,8 @@ def query_events(execute, dialect: str, filters: dict, limit: int, offset: int) 
 
     predicates, values = [], []
     for key, condition in (("start", "stamp >= ?"), ("end", "stamp < ?"), ("actor", "actor = ?"),
-                           ("target", "target = ? AND action NOT IN ('department.create','department.rename','department.disable')"),
+                           ("target", "target = ? AND action NOT IN ('department.create','department.rename','department.disable',"
+                                      "'policy.draft','policy.publish','policy.restore')"),
                            ("action", "action = ?"), ("result", "result = ?")):
         if filters.get(key) is not None:
             predicates.append(condition)
@@ -67,6 +68,7 @@ def query_events(execute, dialect: str, filters: dict, limit: int, offset: int) 
         SELECT totals.total, page.stamp, page.source, page.action, page.result, page.summary, page.bill,
                CASE WHEN page.actor IN ('@anonymous','@local-cli','system') THEN page.actor ELSE op.id END AS actor,
                CASE WHEN page.action IN ('department.create','department.rename','department.disable','dashboard.export')
+                          OR page.action IN ('policy.draft','policy.publish','policy.restore')
                           OR (page.action = 'access' AND substr(page.target,1,1) = '/') THEN page.target
                     ELSE obj.id END AS target
           FROM (SELECT COUNT(*) AS total FROM matches) totals LEFT JOIN page ON TRUE

@@ -27,11 +27,11 @@ def test_same_invoice_keeps_first_valid_upload():
     finished = Event()
     process = batch.process_ticket
 
-    def reverse_finish(container, request_id, business_type, item):
+    def reverse_finish(container, request_id, business_type, item, policy):
         """用事件保证后票先完成，避免通过睡眠猜测线程先后。"""
         if item["object_key"] == "first":
             assert finished.wait(5)
-        result = process(container, request_id, business_type, item)
+        result = process(container, request_id, business_type, item, policy)
         if item["object_key"] == "second":
             finished.set()
         return result

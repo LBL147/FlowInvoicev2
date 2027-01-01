@@ -23,6 +23,8 @@ import type {
   RevokeSessions,
   RevokedSessions,
   SessionInfo,
+  Settings,
+  RuleValues,
   SubmissionStatus,
 } from "./types";
 
@@ -71,6 +73,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function getInbox(page: number) {
   return request<Inbox>("/api/messages?page=" + page);
+}
+
+const settings = "/api/admin/settings";
+export function getSettings() {
+  return request<Settings>(settings);
+}
+
+export async function saveDraft(base: string, draft_id: string | null, values: RuleValues) {
+  await send(settings + "/draft", json("PUT", { base, draft_id, values }));
+}
+
+export async function activatePolicy(base: string, change: { draft_id: string } | { restore: string }) {
+  const action = "restore" in change ? "/restore" : "/publish";
+  await send(settings + action, json("POST", { base, ...change }));
 }
 
 export async function markRead(id: string) {

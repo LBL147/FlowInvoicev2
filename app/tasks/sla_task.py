@@ -51,7 +51,7 @@ def sla_sweep_once(container, now: datetime | None = None) -> dict:
                 continue
             direction = state.get("business_type") or (state.get("invoice_input") or {}).get("direction") or "travel"
             try:
-                policy = container.policies.load(direction)
+                policy = container.policies.load(direction, state.get("policy_version") or container.policies.initial_version)
             except FileNotFoundError:
                 continue
             hours = policy.get("approval_sla_hours") or 0

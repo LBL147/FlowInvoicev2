@@ -34,12 +34,15 @@ def build_test_app(storage, password):
     """通过注入指定库复用真实路由和组织初始化，避免触发其他业务的启动副作用。"""
     from app.adapters.mock_oa import MockUserProvider
     from app.adapters.org import load_org_data
+    from app.core.config import POLICY_DIR
+    from app.shared.policies.loader import PolicyLoader
 
     app = FastAPI()
     app.add_exception_handler(RequestValidationError, handle_validation_error)
     app.include_router(router)
     access = AccessService(storage)
     app.state.container = SimpleNamespace(storage=storage, users=MockUserProvider(storage), access=access)
+    app.state.container.policies = PolicyLoader(POLICY_DIR, storage)
     access.seed_demo_accounts(load_org_data()["account_roles"], password)
     return app
 

@@ -1,5 +1,5 @@
 import {
-  TeamOutlined, KeyOutlined, ApartmentOutlined, SafetyCertificateOutlined, UserSwitchOutlined, HistoryOutlined,
+  TeamOutlined, KeyOutlined, ApartmentOutlined, SafetyCertificateOutlined, UserSwitchOutlined, HistoryOutlined, SettingOutlined,
   AppstoreOutlined, AuditOutlined, CalendarOutlined, ExperimentOutlined, FileAddOutlined, LogoutOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, PieChartOutlined, ProfileOutlined, WalletOutlined, CommentOutlined,
 } from "@ant-design/icons";
@@ -20,6 +20,7 @@ import { FinanceChatPage } from "./pages/FinanceChatPage";
 import { UsersPage, UserDialog } from "./pages/UsersPage";
 import { OrganizationPanel } from "./pages/OrganizationPanel";
 import { AuditPage } from "./pages/AuditPage";
+import { SettingsPage } from "./pages/SettingsPage";
 
 // 作用：只在当前会话内传递列表筛选、手选申请或原单号，页面重新从授权接口读取数据。
 type Destination = {
@@ -50,6 +51,7 @@ const PAGES = [
     Page: () => <OrganizationPanel section="角色与权限" /> },
   { key: "assignments", label: "审批指派", icon: <UserSwitchOutlined />, permission: "system.manage",
     Page: () => <OrganizationPanel section="审批指派" /> },
+  { key: "settings", label: "系统设置", icon: <SettingOutlined />, permission: "system.manage", Page: SettingsPage },
   { key: "audit", label: "审计日志", icon: <HistoryOutlined />, permission: "system.manage", Page: AuditPage },
 ];
 

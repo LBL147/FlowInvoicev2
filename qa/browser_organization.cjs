@@ -106,7 +106,7 @@ module.exports = async function verifyOrganization({
   await shot(admin, "02-mobile");
   await admin.setViewportSize({ width: 1366, height: 768 });
   await tab("角色与权限");
-  await visible(text(admin, "管理组织、账号和会话"));
+  await visible(text(admin, "管理组织、账号、会话和制度"));
   await shot(admin, "03-matrix");
   checks.push("部门增改停、重复拒绝、检索、窄屏与权限矩阵");
   await tab("用户管理");

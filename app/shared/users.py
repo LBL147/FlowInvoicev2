@@ -14,7 +14,7 @@ routing_lock = Lock()
 POSITIONS = {"总经理": "leader.decide", "财务": "payment.confirm"}
 ROLE_NAMES = {"employee": "普通员工", "reviewer": "复核人", "leader": "终审人", "cashier": "财务出纳", "admin": "系统管理员"}
 PERMISSION_NAMES = {
-    "system.manage": "管理组织、账号和会话", "advance.create": "创建事前申请",
+    "system.manage": "管理组织、账号、会话和制度", "advance.create": "创建事前申请",
     "reimburse.submit": "提交报销", "reimburse.resubmit": "重新提交", "requests.own": "查看本人单据",
     "requests.assigned": "查看待办和经办单据", "originals.read": "查看授权单据原件",
     "review.decide": "复核与退回", "leader.decide": "终审与作废", "payment.confirm": "确认模拟付款",
@@ -123,7 +123,7 @@ class UserService:
         self.storage = storage
 
     @contextmanager
-    def _management(self, actor: str):
+    def management(self, actor: str):
         """复核等待写锁期间的管理授权，成功变更与审计共同提交。"""
         with routing_lock, self.storage.user_transaction(write=True) as tx:
             users = tx.directory()
@@ -151,7 +151,7 @@ class UserService:
 
     def department(self, actor: str, current: str | None, name: str | None):
         """部门名沿用档案字段，停用时包括未开户和停用员工在内都必须迁出。"""
-        with self._management(actor) as (tx, users):
+        with self.management(actor) as (tx, users):
             departments = tx.departments()
             if current is not None and not departments.get(current):
                 raise UserConflict("部门不存在或已停用")
@@ -166,7 +166,7 @@ class UserService:
 
     def role(self, actor: str, target: str, role: str, grant: bool):
         """逐项增减内置角色，禁止覆盖无关授权或移除尚未转交的责任。"""
-        with self._management(actor) as (tx, users):
+        with self.management(actor) as (tx, users):
             user = users.get(target)
             if not user or user["enabled"] is None:
                 raise UserConflict("请选择已开通账号的员工")
@@ -191,7 +191,7 @@ class UserService:
 
     def assign(self, actor: str, role: str, target: str):
         """维护全局终审与财务，首审按每位员工的直属上级维护。"""
-        with self._management(actor) as (tx, users):
+        with self.management(actor) as (tx, users):
             user = users.get(target, {})
             if role not in POSITIONS or not _can(user, POSITIONS[role]):
                 raise UserConflict("请选择已启用且具备对应岗位权限的员工")
@@ -231,7 +231,7 @@ class UserService:
                password: str | None = None, manager: str | None = None):
         """动作由路由固定，客户端不能指定角色或修改工号。"""
         password_hash = _hash(password) if password is not None else None
-        with self._management(actor) as (tx, users):
+        with self.management(actor) as (tx, users):
             user = users.get(target)
             now = int(time())
             if action == "create":

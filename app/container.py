@@ -143,7 +143,7 @@ def build_container(db_path=None) -> Container:
         + [s["request_id"] for s in storage.list_submissions()]
         + [a["app_id"] for a in storage.list_advances()]
     )
-    policies = PolicyLoader(POLICY_DIR)
+    policies = PolicyLoader(POLICY_DIR, storage)
     return Container(
         storage=storage,
         users=MockUserProvider(storage),

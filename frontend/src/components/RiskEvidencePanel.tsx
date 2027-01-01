@@ -225,7 +225,11 @@ export const RiskEvidencePanel = forwardRef<EvidenceHandle, { detail: RequestDet
             <b>{id}</b>
             {hit && <div>{hit.text}</div>}
             {policy && id === policy.clause_refs.exception && <div>{policy.scope}，每晚上限 <Money value={policy.hotel_daily_limit} />。
-              {policy.difference}{policy.exception}</div>}
+              {policy.difference}{policy.exception}
+              {policy.basis && <div>提交时制度依据 · {policy.basis}。两级审批门槛 <Money value={Number(policy.similarity_threshold)} />，
+                每级催办 {policy.approval_sla_hours ? policy.approval_sla_hours + " 小时" : "关闭"}，
+                升级 {policy.approval_escalate_hours ? policy.approval_escalate_hours + " 小时" : "关闭"}。</div>}
+            </div>}
             {report?.items.filter((i) => i.clause_ref === id).map((i, n) => <div key={n}>
               {i.ticket_ref && <button className="evidence-link" type="button" onClick={() => locate(i.ticket_ref!)}>回看第 {i.upload_index} 张</button>}
               {" "}提交时依据 · {i.basis}

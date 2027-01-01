@@ -6,6 +6,7 @@ from app.shared.analytics import BUSINESS_TZ
 from app.shared.users import ROLE_NAMES
 
 ACTIONS = {
+    "policy.draft": "保存制度草稿", "policy.publish": "发布制度", "policy.restore": "回退制度",
     "dashboard.export": "导出财务报表",
     "login": "登录", "logout": "退出登录", "admin.init": "初始化管理员",
     "user.create": "新增员工", "user.edit": "修改资料或调岗", "user.open": "已有档案开户",
@@ -22,6 +23,7 @@ SOURCES = {"auth": "身份与管理审计", "record": "审批实绩", "payment":
 
 # 业务：只认可服务端固定文案，旧记录中无法确认的内容不靠替换敏感词来猜测。
 _SAFE = {
+    "保存差旅制度草稿", "发布差旅制度", "回退差旅制度",
     "建立会话", "账号或口令错误", "账号状态已变更", "失败次数超限", "退出当前会话",
     "创建独立管理账号，仅授予 admin", "管理员已存在，保留账号与授权", "初始口令格式无效",
     "组织未初始化或工号、登录名、管理员已存在", "目标账号不存在", "本人修改密码并撤销会话",
@@ -93,6 +95,8 @@ def _project(row: dict) -> dict:
         target = target if re.fullmatch(_DEPT, target) else "部门"
     elif action == "dashboard.export":
         target = target if re.fullmatch(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])", target or "") else None
+    elif action.startswith("policy."):
+        target = target if re.fullmatch(r"travel-(demo-)?v[1-9][0-9]*", target or "") else None
     elif not isinstance(target, str) or not re.fullmatch(_ID, target):
         target = None
     return {

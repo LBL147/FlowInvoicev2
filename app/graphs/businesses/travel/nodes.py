@@ -4,7 +4,8 @@
 from datetime import date
 
 from app.core.logging import get_logger, log_warning
-from app.core.money import INF, to_money
+from app.core.money import to_money
+from app.shared.policies.versions import approval_roles
 from app.graphs.batch import run_process_batch
 from app.shared.users import UserConflict, approval_route
 from app.shared.risk import build_risk_report
@@ -127,7 +128,7 @@ def build_travel_nodes(container):
         """合规节点：逐票软闸门（日期在区间/酒店单晚/席别职级）+ 请求级 Σ 预算占用软闸门"""
         if state.get("process_status") == "returned":
             return {}
-        policy = policies.load(state["business_type"])
+        policy = policies.load(state["business_type"], state.get("policy_version"))
         app = state.get("advance_application") or {}
         aggregate: list[dict] = []
         updated: list[dict] = []
@@ -228,11 +229,13 @@ def build_travel_nodes(container):
         """固化本次执行口径。早退单只保留已经走过的逐票校验。"""
         if state.get("process_status") == "returned":
             return {}
-        policy = policies.load(state["business_type"])
+        policy = policies.load(state["business_type"], state.get("policy_version"))
         snapshot = {key: policy[key] for key in (
             "scope", "difference", "exception", "clause_refs", "hotel_daily_limit",
             "rail_seat_classes", "grade_max_rail_seat", "invoice_reimburse_deadline_days",
+            "approval_sla_hours", "approval_escalate_hours",
         )}
+        snapshot["basis"] = policy.get("basis", policy["clause_refs"]["exception"])
         snapshot["amount_diff_threshold"] = str(container.amount_threshold)
         snapshot["similarity_threshold"] = f"{to_money(policy['similarity_threshold']):.2f}"
         report = build_risk_report(state, snapshot, container.storage)
@@ -247,9 +250,8 @@ def build_travel_nodes(container):
         """审批链节点：#A 金额阈值按整批 Σ 被接受票面分档（单票 Σ=票面，行为与 #A 前一致）"""
         if state.get("process_status") == "returned":
             return {}
-        policy = policies.load(state["business_type"])
+        policy = policies.load(state["business_type"], state.get("policy_version"))
         # 作用：多票批取 Σ；单票/老状态无 total_amount 时退化为票面金额或 Σ tickets（直调兼容）
-        # #44：分档金额与阈值 min/max_amount 全部 Decimal 比较——2000 元分界线判定精确到分，无浮点越界/踩线
         raw = state.get("total_amount")
         if raw is None:
             raw = (state.get("invoice_data") or {}).get("amount")
@@ -259,19 +261,11 @@ def build_travel_nodes(container):
                 to_money(t["invoice_data"].get("amount"))
                 for t in _request_tickets(state) if t.get("invoice_data", {}).get("amount")
             )
-        # 作用：取第一条覆盖该金额的审批规则（金额越大审批链越长）
-        rule = next(
-            (
-                r for r in policy.get("approval_rules", [])
-                if amount < to_money(r.get("max_amount", INF))
-                and amount >= to_money(r.get("min_amount", 0))
-            ),
-            {"chain": ["直属上级"]},  # 兜底：默认单级（财务不参与审批，见审批≠支付）
-        )
+        roles = approval_roles(policy, amount)
         # 业务：直属上级因人而异。仅在首次构链时解析组织，后续复核、终审和通知均读本单快照。
         employee_id = state["invoice_input"]["employee_id"]
         try:
-            return {"approval_chain": approval_route(container.storage, employee_id, rule["chain"])}
+            return {"approval_chain": approval_route(container.storage, employee_id, roles)}
         except UserConflict as exc:
             # 业务：沿用补正出口，释放票号，避免停用、重复或无权人员收到新待办。
             role = str(exc)

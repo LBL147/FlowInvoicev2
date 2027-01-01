@@ -92,7 +92,7 @@ def _source_bytes(container, t_input: dict) -> bytes:
     raise OcrFailedError("票据源文件缺失，请重新上传")
 
 
-def process_ticket(container, request_id: str, business_type: str, t_input: dict) -> dict:
+def process_ticket(container, request_id: str, business_type: str, t_input: dict, policy: dict) -> dict:
     """并行处理单张票：识别 → 硬闸门 → 验真，登记前不占用票号。
 
     返回 {"status": "verified", "ticket": {...}} 或 {"status": "rejected", "reject": {...}}。
@@ -100,7 +100,6 @@ def process_ticket(container, request_id: str, business_type: str, t_input: dict
     """
     ocr = container.ocr
     verify_tool = container.verify_tool
-    policy = container.policies.load(business_type)
     threshold = to_money(container.amount_threshold)
 
     # ---------- ① OCR 识别：票面抽结构化字段 ----------
@@ -237,11 +236,13 @@ def run_process_batch(container, state: dict) -> dict:
     business_type = state.get("business_type", "")
     request_id = state["request_id"]
     batch_size = len(inputs)
+    # 作用：并发验票共用受理时的规则，避免批内混版。
+    policy = container.policies.load(business_type, state.get("policy_version"))
 
     # 作用：并行度 = min(票数, 上限)。futures 按下标保留顺序（归位不依赖完成顺序，输出确定性）
     workers = min(MAX_BATCH_WORKERS, max(1, batch_size))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(process_ticket, container, request_id, business_type, t) for t in inputs]
+        futures = [pool.submit(process_ticket, container, request_id, business_type, t, policy) for t in inputs]
         # 业务：先完成并行检查，再顺序登记；即使后一张先识别完，也不能抢占前票的票号。
         results = []
         for future in futures:

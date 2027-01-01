@@ -41,6 +41,8 @@ async def handle_validation_error(request: Request, exc: RequestValidationError)
     # 作用：缺少字段等错误可能将整个请求体带入 FastAPI 默认 422 响应。
     if request.url.path == "/api/admin/audit":
         return JSONResponse({"detail": "请检查日期、工号和分页参数"}, status_code=422)
+    if request.url.path.startswith("/api/admin/settings"):
+        return JSONResponse({"detail": "请检查版本、制度依据、金额（正数，最多两位小数）及整点时限（0～8760 小时）"}, status_code=422)
     if request.scope.get("endpoint") is login:
         exc = RequestValidationError([{"type": "value_error", "loc": ["body"], "msg": "登录参数无效"}])
     elif request.url.path.startswith(("/api/admin/", "/api/auth/password")):
