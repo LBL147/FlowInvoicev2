@@ -5,7 +5,7 @@ const fs = require("node:fs");
 
 module.exports = async function dashboard({
   page, directory, manifest, results, login: signIn, logout, employee, menu, text, button,
-  checkStatus, shot, passed, get, submit, selectAdvance, stage, closeResult, show,
+  checkStatus, shot, passed, get, submit, selectAdvance, stage, closeResult, show, reports, base,
 }) {
   const { app_id, baseline, dashboard_samples: samples, history_request_id: history } = manifest;
   const { previous, cross_month: cross } = samples;
@@ -32,6 +32,36 @@ module.exports = async function dashboard({
   results.stages = [];
   results.samples = samples;
   results.app_id = app_id;
+
+  // 业务：隔离批次单独保存真实下载，核对依据只取同一次看板结果，不读取导出接口回填。
+  const exportPath = "/api/dashboard/export";
+  if (reports) results.reports = {};
+  async function download(name, data) {
+    if (!reports) return;
+    stage("报表 " + name);
+    for (const [format, label] of [["xlsx", "Excel"], ["pdf", "PDF"]]) {
+      const [file, res] = await Promise.all([
+        page.waitForEvent("download"),
+        checkStatus(exportPath, 200, () => button((data.metric ? "明细 " : "汇总 ") + label).click()),
+      ]);
+      assert.equal(res.headers()["cache-control"], "no-store");
+      assert.ok(file.suggestedFilename().includes(data.month) && file.suggestedFilename().endsWith("." + format));
+      await file.saveAs(path.join(directory, name + "." + format));
+    }
+    results.reports[name] = data;
+  }
+  async function denied(actor, metrics) {
+    if (!reports) return;
+    const me = await (await get("/api/auth/me")).json();
+    assert.equal(me.employee_id, actor);
+    for (const metric of metrics) for (const format of ["xlsx", "pdf"]) {
+      const res = await page.request.post(base + exportPath, { data: { month, metric, format },
+        headers: { "X-CSRF-Token": me.csrf_token } });
+      assert.equal(res.status(), 403);
+      assert.ok(!res.headers()["content-disposition"]);
+    }
+    passed(actor + " 直连越权导出两种格式均拒绝");
+  }
 
   // 作用：只接收本次点击触发的响应；逐项比对页面文本，防止旧筛选或旧页残留。
   async function response(endpoint, action) {
@@ -99,10 +129,12 @@ module.exports = async function dashboard({
     if (!results.stages.length) assert.deepEqual(data.overview, { ...baseline, as_of: data.overview.as_of });
     await top();
     await shot(name);
+    await download(name + "-overview", data.overview);
     const pending = await table(() => button("查看待付款明细").click(),
       { metric: "approved", total: approved ? 1 : 0, page: 1, month }, metrics.approved, approved ? [results.request_id] : []);
     assert.equal(sum(pending.items), cents(metrics.approved));
     if (approved) await shot(name + "-pending");
+    if (approved) await download(name + "-pending", pending);
     await table(() => button("查看已付款明细").click(), { metric: "paid", page: 1 }, metrics.paid, ids);
     const delta = Math.max(Math.abs(sum(data.paid.items) - cents(metrics.paid)),
       Math.abs(sum(pending.items) - cents(metrics.approved)), Math.abs(sum(data.overview.categories) - cents(metrics.paid)),
@@ -136,6 +168,7 @@ module.exports = async function dashboard({
   assert.ok(previous.payment_time.endsWith("23:59:59+08:00"));
   assert.equal((await get(overview)).status(), 403);
   assert.equal((await get(details + "?metric=paid")).status(), 403);
+  await denied("1001", [undefined, "paid", "approved"]);
   const initial = await ledger(0);
   await logout();
   await cashier();
@@ -257,6 +290,8 @@ module.exports = async function dashboard({
       page.off("request", watch);
       assert.equal((await get(details + "?metric=paid")).status(), 403);
       await shot("09-leader");
+      await denied("4001", ["paid", "approved"]);
+      await download("leader", summary);
       passed("员工无入口，领导仅汇总，未发明细请求，直接读取 403");
     } else assert.equal((await get(overview)).status(), 403);
     await logout();
@@ -371,6 +406,7 @@ module.exports = async function dashboard({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator(".sidebar").waitFor({ state: "hidden" });
   await layout("15-narrow");
+  await download("narrow", results.stages.at(-1).paid);
   const scroller = page.locator(".dashboard-details .ant-table-content");
   await scroller.scrollIntoViewIfNeeded();
   assert.ok(await scroller.evaluate(el => el.scrollWidth > el.clientWidth));
@@ -409,6 +445,7 @@ module.exports = async function dashboard({
     await shot("19-page-" + number);
   }
   assert.equal(sum(results.pages.flatMap(p => p.items)), 426000);
+  await download("page-three", results.stages.at(-1).paid);
   passed("逐页取遍 3 单，无重复，全量 4,260.00 元保持不变");
 
   stage("筛选重置分页和跨月");
@@ -420,6 +457,7 @@ module.exports = async function dashboard({
   const current = await view(() => choose(".dashboard-filters", "差旅"), travel, "2000.00", [cross.request_id]);
   assert.deepEqual(current.overview.trend.map(t => t.amount), ["0.00", "0.00", "0.00", "0.00", "260.00", "2000.00"]);
   await shot("20-cross-current");
+  await download("current", current.paid);
   const selectMonth = async value => {
     const picker = page.locator("#paid-month");
     await picker.click();
@@ -431,10 +469,22 @@ module.exports = async function dashboard({
   assert.equal(before.paid.items[0].payment_time, previous.payment_time);
   assert.equal(current.paid.items[0].payment_time, cross.payment_time);
   await shot("21-cross-previous");
+  await download("previous", before.paid);
   const emptyMonth = baseline.trend.at(-3).month;
   const empty = await view(() => selectMonth(emptyMonth), { ...travel, month: emptyMonth }, "0.00", []);
   await text("所选月暂无付款").waitFor();
   await shot("22-empty");
+  await download("empty", empty.paid);
+  await download("empty-summary", empty.overview);
+  if (reports) {
+    await page.route("**" + exportPath, route => route.fulfill({ status: 503, json: { detail: "报表暂不可用" } }), { times: 1 });
+    await button("汇总 PDF").click();
+    await text("报表暂不可用").waitFor();
+    await shot("22-export-failed");
+    await download("retry", empty.overview);
+    await text("报表暂不可用").waitFor({ state: "hidden" });
+    passed("全阶段汇总、仅授权明细、分页外、跨月与空月下载，503 后手动重试");
+  }
   results.months = [before, current, empty];
   // 业务：切指标与刷新保留当前部门、费用组、月份，不带入另一指标的页码。
   const pending = { ...travel, month: emptyMonth, metric: "approved", page: 1, total: 0 };

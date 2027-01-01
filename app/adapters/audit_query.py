@@ -66,7 +66,7 @@ def query_events(execute, dialect: str, filters: dict, limit: int, offset: int) 
         page AS (SELECT * FROM matches ORDER BY stamp DESC NULLS LAST, source, seq DESC LIMIT ? OFFSET ?)
         SELECT totals.total, page.stamp, page.source, page.action, page.result, page.summary, page.bill,
                CASE WHEN page.actor IN ('@anonymous','@local-cli','system') THEN page.actor ELSE op.id END AS actor,
-               CASE WHEN page.action IN ('department.create','department.rename','department.disable')
+               CASE WHEN page.action IN ('department.create','department.rename','department.disable','dashboard.export')
                           OR (page.action = 'access' AND substr(page.target,1,1) = '/') THEN page.target
                     ELSE obj.id END AS target
           FROM (SELECT COUNT(*) AS total FROM matches) totals LEFT JOIN page ON TRUE

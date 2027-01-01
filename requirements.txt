@@ -37,6 +37,10 @@ Pillow>=10                # 图片解码前校验尺寸和格式
 paddleocr>=3.0            # 图片/扫描件 OCR（L5，PP-OCRv5；惰性加载）
 paddlepaddle>=3.3.0       # Paddle 运行时（Windows/Py3.13 需 3.3.0+；Paddle 3.3 须关 MKLDNN，见 docs/04 §3.3）
 
+# ---- 财务报表（Linux 服务端同装，中文字体取自 PyMuPDF）----
+openpyxl>=3.1.5,<4
+reportlab>=4.4,<5
+
 # ---- 开发 / 测试 ----
 pytest>=8.0               # 单元 / 集成测试
 httpx>=0.27               # FastAPI TestClient 底层

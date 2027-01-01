@@ -20,7 +20,9 @@ const organization = delivery || process.argv.includes("--organization");
 const audit = process.argv.includes("--audit");
 const users = audit || organization || process.argv.includes("--users");
 if (users) assert.ok(process.env.PYTHON_DOTENV_DISABLED === "1" && !process.argv.includes("--online"));
-const dashboard = rehearsal || process.argv.includes("--dashboard");
+const reports = process.argv.includes("--reports");
+if (reports) assert.ok(!users && !rehearsal && !assistant && process.env.PYTHON_DOTENV_DISABLED === "1");
+const dashboard = rehearsal || reports || process.argv.includes("--dashboard");
 if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && process.env.PYTHON_DOTENV_DISABLED === "1");
 const narrow = dashboard && process.argv.includes("--narrow");
 const wide = dashboard && process.argv.includes("--wide");
@@ -103,7 +105,7 @@ async function verify(browser, directory, output, restart) {
   async function login(id, menus, valid = true, stay = false) {
     step = "登录 " + id;
     // 业务：整体验收不同身份不共享任何浏览器存储，仍要先完成真实退出。
-    if (audit && dashboard && identity !== id) {
+    if ((reports || audit && dashboard) && identity !== id) {
       await context.close();
       context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference" });
       await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -219,7 +221,7 @@ async function verify(browser, directory, output, restart) {
     const script = dashboard ? "./browser_dashboard.cjs" : assistant ? "./browser_assistant.cjs"
       : process.argv.includes("--detail") ? "./browser_detail.cjs" : "./browser_workbench.cjs";
     await require(script)({
-      online, output, base, browser, password, show,
+      online, output, base, browser, password, show, reports,
       closeResult, restart,
       page, context, directory, manifest, results, login, logout, employee, menu, text, button,
       checkStatus, shot, passed, get, submit, selectAdvance, stage: (name) => { step = name; },
@@ -878,7 +880,7 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = (delivery ? "s16-07-" : organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
+  const name = (reports ? "s16-09-" : delivery ? "s16-07-" : organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
   const created = spawnSync(python, upgrade ? ["-m", "qa.delivery_upgrade", "paid", name] :
@@ -889,7 +891,7 @@ async function main() {
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve(delivery ? "output/playwright/s16-07" : audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
+  const evidence = path.resolve(reports ? "output/playwright/s16-09" : delivery ? "output/playwright/s16-07" : audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
@@ -942,7 +944,7 @@ async function main() {
     await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
     await ready(web, base + "/api/auth/me", 401);
     browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
-      args: rehearsal || users ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+      args: rehearsal || users || reports ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
     if (audit && dashboard) await verify(browser, path.resolve(root, batch), output, restart);
     if (users) return await require("./browser_users.cjs")({
       browser, base, output, restart, adminPassword, organization, audit, password, delivery, upgrade, directory: path.resolve(root, batch),

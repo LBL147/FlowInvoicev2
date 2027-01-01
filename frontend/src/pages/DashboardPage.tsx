@@ -1,9 +1,9 @@
-import { ArrowDownOutlined, ReloadOutlined } from "@ant-design/icons";
+import { ArrowDownOutlined, FileExcelOutlined, FilePdfOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, DatePicker, Empty, Input, Select, Spin, Table } from "antd";
 import dayjs from "dayjs";
-import { lazy, memo, Suspense, useCallback, useRef, useState } from "react";
-import { getDashboardDetails, getDashboardOverview, getRequest } from "../api/client";
-import type { DashboardDetails, DashboardFilters, DashboardMetric, DashboardOverview, DashboardQuery } from "../api/types";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { exportDashboard, getDashboardDetails, getDashboardOverview, getRequest } from "../api/client";
+import type { DashboardDetails, DashboardFilters, DashboardMetric, DashboardOverview, DashboardQuery, ReportFormat } from "../api/types";
 import { Money } from "../components/Money";
 import { RequestModal, Retry } from "../components/RequestTable";
 import { StatusTag } from "../components/StatusTag";
@@ -14,6 +14,44 @@ const DashboardCharts = memo(lazy(() => import("../components/DashboardCharts"))
 const titles = { in_review: "审批中", approved: "待付款", paid: "已付款", needs_comment: "需复核单数" };
 const groupName = (group: string) => group === "travel" ? "差旅" : group;
 const timestamp = (iso: string) => iso.slice(0, 19).replace("T", " ");
+
+/** 业务：只传看板已生效的条件，不带分页。切换账号或筛选后忽略迟到的下载。 */
+function ReportButtons({ data }: { data: DashboardOverview | DashboardDetails }) {
+  const [busy, setBusy] = useState<ReportFormat>();
+  const [error, setError] = useState("");
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const metric = "metric" in data ? data.metric : undefined;
+  const label = metric ? "明细" : "汇总";
+  async function download(format: ReportFormat) {
+    setBusy(format);
+    setError("");
+    try {
+      const file = await exportDashboard({ month: data.month, dept: data.dept ?? undefined,
+        expense_group: data.expense_group ?? undefined, metric, format });
+      if (!active.current) return;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(file);
+      link.download = `FlowInvoice-${data.month}-${metric ? titles[metric] : "财务"}${label}.${format}`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (reason) {
+      if (active.current) setError(reason instanceof Error ? reason.message : "导出失败，请重试");
+    } finally {
+      if (active.current) setBusy(undefined);
+    }
+  }
+  return <div className="dashboard-export">
+    <Button icon={<FileExcelOutlined />} disabled={!!busy} loading={busy === "xlsx"}
+      onClick={() => download("xlsx")}>{label} Excel</Button>
+    <Button icon={<FilePdfOutlined />} disabled={!!busy} loading={busy === "pdf"}
+      onClick={() => download("pdf")}>{label} PDF</Button>
+    {error && <Alert type="error" showIcon message={error} />}
+  </div>;
+}
 
 /** 业务：每次打开都按当前会话重新鉴权，只读复用逐票详情和助手。 */
 function Original({ id, close }: { id: string; close: () => void }) {
@@ -37,6 +75,7 @@ function Details({ query, paginate }: { query: DashboardQuery; paginate: (page: 
         <span>共 {data.total} 单 · 全量合计 <Money value={Number(data.total_amount)} /></span>
         <span className="muted">{data.scope} · {data.dept || "全部部门"} · {groupName(data.expense_group || "全部费用组")}
           {data.metric === "paid" && " · " + data.month} · {timestamp(data.as_of)}</span>
+        <ReportButtons data={data} />
       </div>
       {id && <Original key={id} id={id} close={() => setId("")} />}
       <Table<DashboardDetails["items"][number]> rowKey="request_id" dataSource={data.items}
@@ -85,8 +124,11 @@ function Overview({ data, selected, onSelect }: Selection & { data: DashboardOve
     detail.current?.scrollIntoView({ block: "start" });
   }
   return <>
-    <div className="dashboard-scope muted">{data.scope} · {data.dept || "全部部门"} · {groupName(data.expense_group || "全部费用组")}
-       · 统计截至 {timestamp(data.as_of)}（北京时间）</div>
+    <div className="dashboard-scope">
+      <span className="muted">{data.scope} · {data.dept || "全部部门"} · {groupName(data.expense_group || "全部费用组")}
+       · 统计截至 {timestamp(data.as_of)}（北京时间）</span>
+      <ReportButtons data={data} />
+    </div>
     <div className="dashboard-metrics">
       {(Object.keys(titles) as DashboardMetric[]).map(key => {
         const accessible = allowed.includes(key);

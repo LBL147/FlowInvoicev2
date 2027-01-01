@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.adapters.storage import SqliteStorage
 from app.api.auth import admin_router
+from app.api.dashboard import router as dashboard_router
 from app.shared.access import ADMIN_ID, LOGIN_FAILURE_LIMIT
 from app.shared.analytics import BUSINESS_TZ
 from app.shared.audit import list_audit
@@ -55,6 +56,10 @@ def test_permissions_and_parameters(directory):
 def test_identity_and_organization(directory):
     app, admin, _, pw = directory
     app.include_router(admin_router)
+    # 业务：导出接入身份审计，使用真实财务会话覆盖新增操作类型。
+    app.include_router(dashboard_router)
+    finance = sign_in(app, "3001", pw)
+    assert finance.post("/api/dashboard/export", json={"month": "2027-01", "format": "xlsx"}).status_code == 200
     target, first, second, third = [secrets.token_hex(12) for _ in range(4)]
     url = USERS + "/" + target
     body = dict(PROFILE, employee_id=target, password=first)

@@ -6,6 +6,7 @@ from app.shared.analytics import BUSINESS_TZ
 from app.shared.users import ROLE_NAMES
 
 ACTIONS = {
+    "dashboard.export": "导出财务报表",
     "login": "登录", "logout": "退出登录", "admin.init": "初始化管理员",
     "user.create": "新增员工", "user.edit": "修改资料或调岗", "user.open": "已有档案开户",
     "user.enable": "启用账号", "user.disable": "停用账号", "user.reset": "重置密码",
@@ -49,6 +50,10 @@ def _summary(row: dict) -> str:
                 "void": "作废报销单", "pay": "确认模拟付款", "approve": "审批通过"}[action]
     if value in _SAFE:
         return value
+    if action == "dashboard.export" and re.fullmatch(
+        r"(Excel|PDF) (财务汇总|待付款明细|已付款明细) · (全部部门|指定部门) · (全部费用组|指定费用组)", value
+    ):
+        return value
     if action == "access":
         match = re.fullmatch(r"(GET|POST|PUT|DELETE|PATCH) (401|403|404)", value)
         if match:
@@ -80,10 +85,14 @@ def _project(row: dict) -> dict:
     source = SOURCES[row["source"]]
     if action == "pay" and row["source"] == "record":
         source = "付款实绩"
-    if action == "access" and str(target).startswith("/"):
+    if action == "access" and target == "/api/dashboard/export":
+        target = "财务报表"
+    elif action == "access" and str(target).startswith("/"):
         target = "系统管理" if target.startswith("/api/admin/") else "接口访问"
     elif action.startswith("department."):
         target = target if re.fullmatch(_DEPT, target) else "部门"
+    elif action == "dashboard.export":
+        target = target if re.fullmatch(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])", target or "") else None
     elif not isinstance(target, str) or not re.fullmatch(_ID, target):
         target = None
     return {

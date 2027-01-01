@@ -265,7 +265,10 @@ html { scroll-padding-top: 80px; }
 .page-stack.dashboard { gap: 12px; }
 .dashboard-filters { display: grid; align-items: center; gap: 12px; grid-template-columns: max-content 152px minmax(180px, 240px) 156px 1fr; }
 .dashboard-filters > .ant-btn { justify-self: end; }
-.dashboard-scope { overflow-wrap: anywhere; }
+.dashboard-scope, .dashboard-export { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.dashboard-scope { justify-content: space-between; }
+.dashboard-export .ant-alert { flex-basis: 100%; }
+.dashboard-summary .dashboard-export { margin-left: auto; }
 .dashboard-metrics, .dashboard-charts { display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .dashboard-metric {
   display: grid; gap: 4px; padding: 14px 18px; font: inherit; color: var(--ant-color-text);

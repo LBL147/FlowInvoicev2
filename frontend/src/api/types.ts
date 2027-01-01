@@ -92,6 +92,12 @@ export interface DashboardMetrics {
 }
 
 export type DashboardMetric = keyof DashboardMetrics;
+export type ReportFormat = "xlsx" | "pdf";
+export interface DashboardExport extends DashboardFilters {
+  month: string;
+  metric?: DashboardMetric;
+  format: ReportFormat;
+}
 export interface DashboardQuery extends DashboardFilters {
   metric: DashboardMetric;
   page?: number;

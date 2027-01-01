@@ -47,7 +47,7 @@ def _categories(state: dict, amount: Decimal) -> dict[str, Decimal]:
 
 def dashboard(states: Iterable[dict], user: Principal, *, month: str | None = None, dept: str | None = None,
               expense_group: str | None = None, metric: Metric | None = None,
-              page: int = 1, page_size: int = 20) -> dict:
+              page: int = 1, page_size: int | None = 20) -> dict:
     """在同一授权范围、筛选和指标判定下，返回汇总或财务明细页。"""
     now = datetime.now(BUSINESS_TZ)
     month = month or now.strftime("%Y-%m")
@@ -63,7 +63,7 @@ def dashboard(states: Iterable[dict], user: Principal, *, month: str | None = No
     needs_comment = 0
     items = []
     total = 0
-    offset = (page - 1) * page_size
+    offset = (page - 1) * (page_size or 0)
     allowed = drilldown_metrics(user)
     if "dashboard.overview" not in user.permissions or (metric is not None and metric not in allowed):
         raise PermissionError("当前账号无权查询该指标明细")
@@ -105,8 +105,8 @@ def dashboard(states: Iterable[dict], user: Principal, *, month: str | None = No
 
         totals[status] += amount
         if metric:
-            # 作用：仅分页返回行，全量条数和金额不受页码影响。
-            if offset <= total < offset + page_size:
+            # 业务：仅服务端导出可取消分页，行和合计来自同一次遍历，避免翻页期间发生付款。
+            if page_size is None or offset <= total < offset + page_size:
                 items.append({
                     "request_id": state["request_id"], "status": status, "amount": f"{amount:.2f}",
                     "dept": department, "expense_group": group,

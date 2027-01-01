@@ -1,6 +1,6 @@
 # app/api/schemas.py —— DTO（接口出入参，Pydantic v2）
 # 业务：接口边界参数校验；只做结构约束，不写业务逻辑
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -35,12 +35,22 @@ class SessionInfo(BaseModel):
     csrf_token: str = Field(repr=False)
 
 
+DashboardMonth = Annotated[str, Field(pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")]
+
+
 class DashboardFilters(BaseModel):
     """看板统一筛选。仅已付受月份影响，未传月份时取企业当月。"""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    month: str | None = Field(None, pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")
+    month: DashboardMonth | None = None
     dept: str | None = Field(None, min_length=1, max_length=128)
     expense_group: str | None = Field(None, min_length=1, max_length=64)
+
+
+class DashboardExport(DashboardFilters):
+    """导出已生效的看板范围，省略指标只生成汇总，不接收页码和客户端金额。"""
+    month: DashboardMonth
+    format: Literal["xlsx", "pdf"]
+    metric: Metric | None = None
 
 
 class DashboardQuery(DashboardFilters):

@@ -5,6 +5,7 @@ import type {
   AuditList,
   AssistantReply,
   DashboardDetails,
+  DashboardExport,
   DashboardFilters,
   DashboardOverview,
   DashboardQuery,
@@ -156,6 +157,11 @@ export function getDashboardOverview(filters: DashboardFilters) {
 
 export function getDashboardDetails(query: DashboardQuery) {
   return request<DashboardDetails>(`/api/dashboard/details?${dashboardParams(query)}`);
+}
+
+/** 复用同源会话和 CSRF，错误响应走统一提示，成功才交给浏览器下载。 */
+export async function exportDashboard(query: DashboardExport) {
+  return (await send("/api/dashboard/export", json("POST", query))).blob();
 }
 
 function json(method: string, body: unknown): RequestInit {
