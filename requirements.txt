@@ -33,7 +33,8 @@ redis>=5,<7               # Redis broker：Celery 消息队列 + 可选结果后
 
 # ---- 发票识别闭环（docs/04 §3：5 层管线，L3 PDF + L5 OCR） ----
 PyMuPDF>=1.24             # PDF 解析：内嵌 XML 附件 / 文本层 / 扫描件渲染成图（L3）
-paddleocr>=3.0            # 图片/扫描件 OCR（L5，PP-OCRv6；惰性加载——未装则图片识别明确报错，核心格式不受影响）
+Pillow>=10                # 图片解码前校验尺寸和格式
+paddleocr>=3.0            # 图片/扫描件 OCR（L5，PP-OCRv5；惰性加载）
 paddlepaddle>=3.3.0       # Paddle 运行时（Windows/Py3.13 需 3.3.0+；Paddle 3.3 须关 MKLDNN，见 docs/04 §3.3）
 
 # ---- 开发 / 测试 ----

@@ -318,3 +318,10 @@ button.dashboard-metric { cursor: pointer; }
     scroll-behavior: auto !important;
   }
 }
+.ocr-review {
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.ocr-review .ant-checkbox-wrapper {
+  margin-top: 8px;
+}

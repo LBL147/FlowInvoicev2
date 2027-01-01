@@ -836,6 +836,45 @@ def test_amount_notice(client, server, api_batch, declared, count):
     assert approved["status"] == "approved" and approved["risk_report"] == report
 
 
+def test_ocr_review(client, server, api_batch):
+    """注入 OCR 输出仅测服务端硬拦截；真实引擎另由 Linux 浏览器验收。"""
+    import io
+    from PIL import Image
+    from app.tools.ocr_tool import PaddleOcrProvider
+
+    buf = io.BytesIO()
+    Image.new("RGB", (20, 20), "white").save(buf, "PNG")
+    files = {"file": ("review.png", buf.getvalue())}
+    api = "/api/reimburse/recognize"
+    assert client.post(api, files=files).status_code == 401
+    denied = sign_in(client, server, "3001")
+    assert client.post(api, headers=denied, files=files).status_code == 403
+    headers = sign_in(client, server, "1001")
+    assert client.post(api, files=files).status_code == 403
+    text = f"发票号码：99123456\n票种：机票\n开票日期：{server[2]['date']}\n金额：123.50\n项目：航空运输"
+    storage = client.app.state.container.storage
+    with patch.object(PaddleOcrProvider, "recognize", return_value=text):
+        preview = client.post(api, headers=headers, files=files).raise_for_status()
+        fields = preview.json()["fields"]
+        assert preview.json()["required"] and fields["amount"] == "123.50"
+        assert "no-store" in preview.headers["cache-control"]
+        assert storage.find_invoice("99123456") is None
+        data = {"mode": "direct", "confirmed": "true", "method": "xml"}
+        for field in (None, *fields):
+            if field:
+                data["ocr_reviews"] = json.dumps([{**fields, field: "1"}])
+            result = client.post("/api/reimburse", headers=headers, files=files, data=data).raise_for_status().json()
+            assert result["status"] == "returned" and not result["payment"] and not result["tickets"]
+            assert result["rejected"][0]["field"] == (field or "invoice_no")
+            assert storage.find_invoice("99123456") is None
+        data["ocr_reviews"] = json.dumps([fields])
+        result = client.post("/api/reimburse", headers=headers, files=files, data=data).raise_for_status().json()
+        assert result["total_amount"] == 123.5 and result["status"] == "in_review"
+        assert "ocr_review" not in result["tickets"][0]["invoice_input"]
+        again = client.post("/api/reimburse", headers=headers, files=files, data=data).raise_for_status().json()
+        assert again["status"] == "returned" and again["rejected"][0]["category"] == "duplicate_invoice"
+
+
 def test_rejected_pool(client, server, api_batch):
     """全重复、未来和过期均短路。查活动索引，确认历史占用未被误释。"""
     import sqlite3

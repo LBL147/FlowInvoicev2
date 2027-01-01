@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Form,
   Input,
   InputNumber,
@@ -13,7 +14,8 @@ import {
   Upload,
   App as AntApp,
 } from "antd";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { recognizeUpload, type ReviewFields } from "../api/client";
 import { Retry } from "../components/RequestTable";
 import { ApiError, getRequest, getSubmission, listAdvances, retrySubmission, submitReimburse } from "../api/client";
 import type { PageProps } from "../App";
@@ -30,12 +32,32 @@ const ASYNC_STAGES = ["提交受理", "识别票据", "模拟验真", "合规检
 // #A 一单最多票数（与后端 MAX_BATCH_FILES=10 对齐，超限后端 400，前端先拦）
 const MAX_FILES = 10;
 
+type Review = { fields?: ReviewFields; required?: boolean; confirmed?: boolean; error?: string };
+const needsPreview = (file: File) => /\.(png|jpe?g|webp|bmp|pdf)$/i.test(file.name);
+
 export function SubmitPage({ target, navigate }: PageProps) {
   const { user, can } = useRole();
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   // #A 多票批：一次上传 1..10 张（同一出差行程的多张票据并入一单审核；单张票=传统单票报销）
   const [files, setFiles] = useState<File[]>([]);
+  const [reviews, setReviews] = useState(new Map<File, Review>());
+  const started = useRef(new WeakSet<File>());
+  const waiting = files.some(file => {
+    const review = reviews.get(file);
+    return needsPreview(file) && (!review?.fields || (review.required && !review.confirmed));
+  });
+  useEffect(() => {
+    if (files.length > MAX_FILES) return;
+    for (const file of files) {
+      // 作用：同名重传使用新的 File；已移除文件的迟到响应不更新当前票面。
+      if (!needsPreview(file) || started.current.has(file)) continue;
+      started.current.add(file);
+      const finish = (review: Review) => setReviews(prev =>
+        prev.has(file) ? new Map(prev).set(file, review) : prev);
+      recognizeUpload(file).then(finish, e => finish({ error: e.message }));
+    }
+  }, [files]);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<RequestDetail | null>(null);
   const [error, setError] = useState("");
@@ -114,7 +136,7 @@ export function SubmitPage({ target, navigate }: PageProps) {
       message.warning("请先上传发票文件");
       return;
     }
-    if (overLimit || submitting || asyncId || failedId) return;
+    if (waiting || overLimit || submitting || asyncId || failedId) return;
     if (values.mode === "advance" && !advances?.some((a) => a.app_id === values.app_id)) {
       message.warning("请重新选择有效的出差申请");
       return;
@@ -125,6 +147,12 @@ export function SubmitPage({ target, navigate }: PageProps) {
     try {
       const chosenMode = values.mode ?? "advance";
       const fd = new FormData();
+      if (files.some(needsPreview)) {
+        fd.append("ocr_reviews", JSON.stringify(files.map(file => {
+          const review = reviews.get(file);
+          return review?.confirmed ? review.fields : null;
+        })));
+      }
       // #A 多票批：单票走 "file" 字段（申报金额逐票比对保留）；多票走 "files" 列表（后端按票面申报，
       //       不逐票收集申报额），与后端路由 file XOR files 二选一契约一致
       if (files.length === 1) {
@@ -213,7 +241,9 @@ export function SubmitPage({ target, navigate }: PageProps) {
               beforeUpload={() => false}
               onChange={({ fileList }) => {
                 // 业务：保留整批供员工自行移除，禁止静默截取前十张送审。
-                setFiles(fileList.flatMap((f) => f.originFileObj ? [f.originFileObj] : []));
+                const next = fileList.flatMap((f) => f.originFileObj ? [f.originFileObj] : []);
+                setReviews(prev => new Map(next.map(file => [file, prev.get(file) ?? {}])));
+                setFiles(next);
               }}
             >
               <p className="ant-upload-drag-icon"><InboxOutlined /></p>
@@ -224,6 +254,22 @@ export function SubmitPage({ target, navigate }: PageProps) {
             </Upload.Dragger>
             {overLimit && <Alert type="error" showIcon message={`单次最多提交 ${MAX_FILES} 张发票，已选 ${files.length} 张，请移除多余文件。`} />}
           </Form.Item>
+          {!overLimit && files.map((file, index) => {
+            if (!needsPreview(file)) return null;
+            const review = reviews.get(file);
+            const fields = review?.fields;
+            return <Alert key={index} className="ocr-review" showIcon
+              type={review?.error ? "error" : !fields ? "info" : review?.required && !review.confirmed ? "warning" : "success"}
+              message={`第 ${index + 1} 张 · ${file.name}`}
+              description={review?.error ? <span role="alert">{review.error}。请在文件列表移除此票后重新上传。</span>
+                : !fields ? <span role="status"><Spin size="small" /> 正在识别票据…</span> : <>
+                  <div>{fields.invoice_type} · 票号 {fields.invoice_no} · {fields.date} · ¥{fields.amount}</div>
+                  {review?.required && <Checkbox checked={!!review.confirmed}
+                    onChange={e => setReviews(new Map(reviews).set(file, { ...review, confirmed: e.target.checked }))}>
+                    已对照原件核对第 {index + 1} 张的票号、日期、金额和票种。识别有误请移除后重传。
+                  </Checkbox>}
+                </>} />;
+          })}
           <div className="submit-fields">
             <Form.Item label="报销事由" name="purpose">
               <Input placeholder="如：上海客户拜访往返高铁" />
@@ -297,7 +343,7 @@ export function SubmitPage({ target, navigate }: PageProps) {
             />
           )}
           <div className="form-actions">
-            <Button type="primary" icon={<SendOutlined />} htmlType="submit" loading={submitting} disabled={overLimit || !!asyncId || !!failedId || (mode === "advance" && !advances?.length)}>
+            <Button type="primary" icon={<SendOutlined />} htmlType="submit" loading={submitting} disabled={!!waiting || overLimit || !!asyncId || !!failedId || (mode === "advance" && !advances?.length)}>
               {asyncId ? "后台处理中…" : target.parentId ? "确认重提并生成新单" : "提交报销，交给 Agent 审核"}
             </Button>
           </div>

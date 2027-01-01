@@ -11,7 +11,9 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from datetime import date
 from pathlib import Path
+from threading import Lock
 
 from app.shared.policies.errors import OcrFailedError
 
@@ -27,53 +29,57 @@ def _cn_upper_to_float(s: str) -> float | None:
     body = s.replace("元整", "").replace("元", "").replace("圆", "").strip()
     if not body:
         return None
-    total = section = 0.0
-    num = 0
+    total = section = 0
+    num = None
+    last_large, last_small = 10**12, 10000
     for ch in body:
         if ch in _CNS:
+            if num:
+                return None  # 业务：连续非零数字缺少单位，不能猜测金额。
             num = _CNS[ch]
         elif ch in _CNU:
             unit = _CNU[ch]
             if unit in (10000, 100000000):
-                total += (section + num) * unit
-                section = 0.0
-                num = 0
+                if unit >= last_large or not (section or num):
+                    return None
+                total += (section + (num or 0)) * unit
+                section, last_small, last_large = 0, 10000, unit
             else:
-                section += (num or 1) * unit
-                num = 0
+                if unit >= last_small or not num:
+                    return None
+                section += num * unit
+                last_small = unit
+            num = None
         else:
             return None  # 角/分或未知字暂不支持 → 上层报"金额非法"
-    return total + section + num
+    return total + section + (num or 0)
 
 
 def _parse_amount(value) -> float:
     """金额文本 → float（支持 ¥/￥/千分位/中文大写/数字+元后缀）；非法 → OcrFailedError"""
-    if isinstance(value, (int, float)):
-        return float(value)
-    s = str(value).strip().replace(",", "").replace("¥", "").replace("￥", "").replace(" ", "")
-    # 作用：去掉"元"/"元整"后缀（880元 / 500元整 常见写法）
-    if s.endswith("元整"):
-        s = s[:-2]
-    elif s.endswith("元"):
-        s = s[:-1]
-    if not s:
-        raise OcrFailedError(f"票面金额格式非法: {value!r}，请确认后重传")
-    try:
-        return float(s)
-    except ValueError:
-        cn = _cn_upper_to_float(s)
-        if cn is None:
-            raise OcrFailedError(f"票面金额格式非法: {value!r}，请确认后重传")
-        return cn
+    s = re.sub(r"^[¥￥]\s*", "", str(value).strip()).replace("，", ",")
+    # 业务：先校验千分位和分位精度，避免把 528,50 当成 52850、接受指数或 NaN。
+    digits = re.fullmatch(r"(-?(?:[0-9]{1,12}|[0-9]{1,3}(?:,[0-9]{3}){1,3})(?:\.[0-9]{1,2})?)\s*(?:元整?)?", s)
+    if digits:
+        return float(digits[1].replace(",", ""))
+    upper = re.fullmatch(r"([零壹贰叁肆伍陆柒捌玖拾佰仟万亿]+)(?:[元圆](?:([零壹贰叁肆伍陆柒捌玖])角)?(?:零?([零壹贰叁肆伍陆柒捌玖])分)?整?)?", s)
+    if upper:
+        whole = _cn_upper_to_float(upper[1])
+        if whole is not None:
+            return (whole * 100 + _CNS.get(upper[2], 0) * 10 + _CNS.get(upper[3], 0)) / 100
+    raise OcrFailedError("票面金额格式异常，请核对小数点和千分位", "amount")
 
 
 def _normalize_date(value) -> str:
     """开票日期 → YYYY-MM-DD（兼容 2026/8/1、2026年8月1日、2026.08.01）"""
     s = str(value).strip()
-    m = re.search(r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})", s)
+    m = re.fullmatch(r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?(?:[T ]\d{2}:\d{2}(?::\d{2})?)?", s)
     if m:
-        return f"{m.group(1)}-{m.group(2).zfill(2)}-{m.group(3).zfill(2)}"
-    raise OcrFailedError(f"票面日期格式非法: {value!r}，请确认后重传")
+        try:
+            return date(*map(int, m.groups())).isoformat()
+        except ValueError:
+            pass
+    raise OcrFailedError("日期无法识别或不存在，请核对开票或乘车日期", "date")
 
 
 def _local(tag: str) -> str:
@@ -84,9 +90,7 @@ def _local(tag: str) -> str:
 def _looks_like_invoice_xml(content: bytes) -> bool:
     """粗判：内容含发票结构化标签（元素名，非版式文本）→ 可能是数电票 XML。
 
-    注意：识别错方向都不致命——误判随机 XML 为发票 → XmlInvoiceParser 抽不到必抽字段
-    抛错被 OFD/PDF 上层 catch，落到版式文本抽取兜底；漏判真发票 XML → 同样走版式兜底。
-    故标记宁广勿窄，覆盖 camelCase（Apifox 数电票）/ 民间英文 / 中文 / 拼音缩写。
+    命中结构化标记后保留具体字段错误，防止残缺附件被版式文本静默覆盖。
     """
     markers = (
         b"<InvoiceNo", b"<invoiceNo", b"<invoice_number",
@@ -132,9 +136,9 @@ def _first_text(root, names) -> str | None:
 _INVOICE_CLASS_RULES = [
     (("住宿", "房费", "酒店", "宾馆"), "酒店发票"),
     (("铁路", "火车", "高铁", "动车", "车票"), "火车票"),
-    (("航空", "机票", "客票", "行程单"), "机票"),
     (("餐饮", "餐费", "用餐", "餐厅"), "餐饮发票"),
     (("出租", "网约", "打车", "滴滴", "出租车"), "打车行程单"),
+    (("航空", "机票", "客票", "行程单"), "机票"),
 ]
 
 
@@ -155,7 +159,7 @@ _CORE_FIELD_ALIASES = {
     "invoice_no": ("发票号码", "发票号", "发票编号", "票号", "车票号"),
     "invoice_type": ("发票类型", "票据类型", "票种"),
     "date": ("开票日期", "开票时间", "乘车日期", "行程日期", "日期"),
-    "amount": ("价税合计", "合计金额", "金额", "票价", "费用合计"),
+    "amount": ("价税合计", "价税合计（小写）", "小写金额", "合计金额", "金额", "票价", "费用合计", "大写金额", "价税合计（大写）"),
     "title": ("项目", "品名", "服务名称", "商品名称", "行程", "起止站"),
 }
 
@@ -182,7 +186,7 @@ _EXT_FIELD_ALIASES = {
 
 def _read_label(text: str, label: str) -> str | None:
     """按行取「标签: 值」；MULTILINE 锚行首，兼容中文冒号/半角冒号"""
-    m = re.search(rf"^\s*{re.escape(label)}\s*[:：]\s*(.+)$", text, re.MULTILINE)
+    m = re.search(rf"^[ \t]*{re.escape(label)}[ \t]*[:：][ \t]*(\S[^\r\n]*)", text, re.MULTILINE)
     return m.group(1).strip() if m else None
 
 
@@ -276,6 +280,10 @@ class XmlInvoiceParser:
             root = ET.fromstring(raw)
         except ET.ParseError as exc:
             raise OcrFailedError(f"XML 解析失败: {exc}") from exc
+        # 业务：不同命名风格可能同时出现，不取首个数字覆盖其他总额或票号。
+        numbers = [el for el in root.iter() if _local(el.tag) in self._FIELDS["invoice_no"]]
+        if len(numbers) > 1:
+            raise OcrFailedError("XML 存在多个发票号码，请拆分上传", "invoice_no")
         # 铁路电子客票走专用分支：实名票据无购方抬头/发票类型/明细项目，通用发票契约不适用
         if _is_railway(root):
             return self._parse_rail(root)
@@ -284,16 +292,12 @@ class XmlInvoiceParser:
         for key, names in self._FIELDS.items():
             v = _first_text(root, names)
             if not v:
-                raise OcrFailedError(f"XML 缺少字段: {names[0]}")
+                raise OcrFailedError(f"XML 缺少{_CORE_FIELD_ALIASES[key][0]}", key)
             data[key] = v
 
         # 报销口径 = 价税合计（含税）：Total 民间流通 / totalAmount·total_amount camelCase·snake_case。
         # 注意：invoiceAmount/Amount 是不含税合计，不能当票面金额（含税 vs 不含税差异巨大）
-        total = _first_text(root, ("Total", "total", "totalAmount", "TotalAmount", "total_amount",
-                                   "TotalAmountIncludingTax", "价税合计"))
-        if not total:
-            raise OcrFailedError("XML 缺少价税合计字段（totalAmount/Total/价税合计）")
-        data["amount"] = _parse_amount(total)
+        data["amount"] = self._total(root)
 
         # 明细行（一对多 → 子表）：先抽，title 优先取首行品名（比全局找 Name 更可靠——避免误抓购/销方名）
         line_items = self._extract_line_items(root)
@@ -326,6 +330,16 @@ class XmlInvoiceParser:
         data["method"] = "xml"
         return data
 
+    @staticmethod
+    def _total(root) -> float:
+        """通用及铁路票仅采用一致的含税合计，核对可用的大写金额。"""
+        names = {"Total", "total", "totalAmount", "TotalAmount", "total_amount",
+                 "TotalAmountIncludingTax", "价税合计", "大写金额", "TotalAmountInWords"}
+        totals = {_parse_amount(el.text or "") for el in root.iter() if _local(el.tag) in names}
+        if len(totals) != 1:
+            raise OcrFailedError("XML 价税合计缺失或不一致", "amount")
+        return totals.pop()
+
     def _parse_rail(self, root) -> dict:
         """铁路电子客票 XML 专用解析（#86：乘车字段结构化 + 报销闭环必抽字段缺省）
 
@@ -339,20 +353,17 @@ class XmlInvoiceParser:
         # 核心契约兜底（与通用发票同底线：缺票号/乘车日期/金额 → 报具体缺字段，供修样张/扩别名）
         invoice_no = _first_text(root, ("invoiceNo", "InvoiceNo", "发票号码", "发票号"))
         if not invoice_no:
-            raise OcrFailedError("XML 缺少字段: invoiceNo")
+            raise OcrFailedError("XML 缺少发票号码", "invoice_no")
         on_date = _first_text(root, ("carrierDate", "CarrierDate", "乘车日期"))
         if not on_date:
             on_date = _first_text(root, ("issueDate", "IssueDate", "开票日期"))
         if not on_date:
-            raise OcrFailedError("XML 缺少字段: carrierDate（乘车日期）")
-        total = _first_text(root, ("totalAmount", "TotalAmount", "Total", "total", "价税合计"))
-        if not total:
-            raise OcrFailedError("XML 缺少价税合计字段（totalAmount/Total/价税合计）")
+            raise OcrFailedError("XML 缺少乘车日期", "date")
 
         data: dict = {
             "invoice_no": invoice_no,
             "date": _normalize_date(on_date),
-            "amount": _parse_amount(total),
+            "amount": self._total(root),
             "invoice_type": "火车票",
             "title": "火车票",
         }
@@ -419,13 +430,20 @@ class OfdInvoiceParser:
         # 1) 内嵌结构化发票 XML（数电票 OFD 有时直接携带）
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                if sum(item.file_size for item in z.infolist()) > 64 * 1024 * 1024:
+                    raise OcrFailedError("OFD 展开后过大，请拆分或改传数电票 XML")
+                invoice = None
                 for name in z.namelist():
                     if not name.lower().endswith(".xml") or name.lower() == "ofd.xml":
                         continue
                     content = z.read(name)
                     if _looks_like_invoice_xml(content):
-                        return {**XmlInvoiceParser().parse(content), "source": "ofd"}
-        except (zipfile.BadZipFile, OcrFailedError, ET.ParseError):
+                        if invoice:
+                            raise OcrFailedError("OFD 存在多张发票，请拆分上传", "invoice_no")
+                        invoice = XmlInvoiceParser().parse(content)
+                if invoice:
+                    return {**invoice, "source": "ofd"}
+        except (zipfile.BadZipFile, ET.ParseError):
             pass  # 非内嵌结构 → 落到版式文本抽取
         # 2) 版式文本抽取 → L4 正则
         text = _extract_ofd_text(raw)
@@ -480,18 +498,29 @@ class PdfInvoiceParser:
 
     def parse(self, raw: bytes) -> dict:
         try:
-            import fitz  # PyMuPDF
+            import pymupdf as fitz
         except ImportError as exc:
             raise OcrFailedError("PDF 解析需要 PyMuPDF，请先安装") from exc
-        doc = fitz.open(stream=raw, filetype="pdf")
+        with fitz.open(stream=raw, filetype="pdf") as doc:
+            return self._parse_document(doc)
+
+    def _parse_document(self, doc) -> dict:
+        """在文档关闭前完成解析，保留残缺文本层的具体字段错误。"""
         # 1) 内嵌结构化 XML 附件
         try:
+            invoice = None
             for name in doc.embfile_names():
                 content = doc.embfile_get(name)
                 if _looks_like_invoice_xml(content):
-                    return {**XmlInvoiceParser().parse(content), "source": "pdf"}
-        except Exception:
-            pass  # 无附件/附件非 XML → 走文本
+                    if invoice:
+                        raise OcrFailedError("PDF 存在多张发票，请拆分上传", "invoice_no")
+                    invoice = XmlInvoiceParser().parse(content)
+            if invoice:
+                return {**invoice, "source": "pdf"}
+        except OcrFailedError:
+            raise  # 业务：不得用文本层覆盖附件中已发现的票面问题。
+        except RuntimeError as exc:
+            raise OcrFailedError("PDF 附件无法读取，请重新上传") from exc
         # 2) 文本抽取（电子版 PDF 文字可选）
         text = "\n".join(p.get_text() for p in doc)
         if text.strip():
@@ -500,6 +529,8 @@ class PdfInvoiceParser:
         if self._ocr is not None:
             lines = []
             for page in doc:
+                if page.rect.get_area() * (150 / 72) ** 2 > 16_000_000 or len(doc) > 10:
+                    raise OcrFailedError("扫描件过大，请降低分辨率或拆分后重传")
                 pix = page.get_pixmap(dpi=150)
                 page_text = _ocr_image_bytes(self._ocr, pix.tobytes("png"))
                 if page_text.strip():
@@ -568,7 +599,7 @@ class TextInvoiceParser:
                 if rail and key in ("invoice_type", "title"):
                     data[key] = None
                     continue
-                raise OcrFailedError(f"票面缺少字段: {labels[0]}")
+                raise OcrFailedError(f"票面缺少{labels[0]}，请核对原件", key)
             if key == "amount":
                 data[key] = _parse_amount(value)
             elif key == "date":
@@ -576,10 +607,20 @@ class TextInvoiceParser:
             else:
                 data[key] = value
 
-        # 作用：单文件多张票检测（出现多个不同票号 → 结构化退回，避免只认第一张）
-        nums = re.findall(rf"^\s*{re.escape(_CORE_FIELD_ALIASES['invoice_no'][0])}\s*[:：]\s*(\S+)\s*$", text, re.MULTILINE)
-        if len(set(nums)) > 1:
-            raise OcrFailedError("单文件包含多张票（多个发票号码），请拆分后分别上传")
+        if any(_read_label(text, label) for label in _EXT_FIELD_ALIASES["tax_amount"]) and not any(
+            _read_label(text, label) for label in ("价税合计", "价税合计（小写）", "价税合计（大写）", "票价")
+        ):
+            raise OcrFailedError("税额单列但缺少明确的价税合计，请核对含税金额", "amount")
+        # 业务：多种标签、重复字段及大小写金额必须一致，不能只取第一个。
+        for key in ("invoice_no", "amount", "date", "invoice_type"):
+            labels = "|".join(map(re.escape, _CORE_FIELD_ALIASES[key]))
+            values = re.findall(rf"^[ \t]*(?:{labels})[ \t]*[:：][ \t]*([^\r\n]*)", text, re.MULTILINE)
+            parse = {"amount": _parse_amount, "date": _normalize_date}.get(key, str.strip)
+            # 业务：多个票号标签即使 OCR 把 O/0 读成同一个字符，也必须核对原件。
+            if key == "invoice_no" and len(values) > 1:
+                raise OcrFailedError("存在多个发票号码，请核对原件或拆分上传", key)
+            if any(parse(v) != data[key] for v in values):
+                raise OcrFailedError(f"{_CORE_FIELD_ALIASES[key][0]}不一致，请核对原件或拆分上传", key)
 
         # 扩展字段：尽力抽取，缺 → null（不阻塞主流程）
         for key, labels in _EXT_FIELD_ALIASES.items():
@@ -631,17 +672,13 @@ class OcrImageParser:
     def parse(self, raw: bytes) -> dict:
         if self._ocr is None:
             raise OcrFailedError("图片识别组件（PaddleOCR）未安装，无法识别图片/扫描件")
-        fd, path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        try:
-            with open(path, "wb") as f:
-                f.write(raw)
-            text = self._ocr.recognize(path)
-        finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        # 作用：在模型初始化前检查实际文件格式及解码尺寸，避免损坏文件拖累同批。
+        from PIL import Image
+        with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "BMP", "WEBP")) as image:
+            if image.width * image.height > 16_000_000:
+                raise OcrFailedError("图片过大，请降低分辨率后重传")
+            image.verify()
+        text = _ocr_image_bytes(self._ocr, raw)
         if not text or not text.strip():
             raise OcrFailedError("图片未能识别出票面文本，请更换更清晰的图片")
         return {**TextInvoiceParser().parse_text(text), "source": "ocr", "method": "ocr"}
@@ -658,35 +695,51 @@ class PaddleOcrProvider:
 
     def __init__(self):
         self._engine = None
+        self._lock = Lock()
 
     def _load(self):
         if self._engine is not None:
             return
+        detection, recognition = "PP-OCRv5_server_det", "PP-OCRv5_server_rec"
+        # 作用：离线服务不等待多家模型站点重试。完整缓存由 PaddleX 正常加载。
+        if os.getenv("FLOWINVOICE_OCR_OFFLINE") == "1":
+            cache = Path(os.getenv("PADDLE_PDX_CACHE_HOME") or Path.home() / ".paddlex") / "official_models"
+            if any(not (cache / model / file).is_file() for model in (detection, recognition)
+                   for file in ("inference.json", "inference.yml", "inference.pdiparams")):
+                raise OcrFailedError("图片识别模型不可用，离线缓存不完整，请改传数电票 XML")
         try:
             # Paddle 3.x oneDNN 路径不支持 PIR 静态图 ArrayAttribute（onednn_instruction.cc:118）
             # → 关 MKLDNN（含 enable_mkldnn=False 兜底），否则图片推理直接崩溃
             os.environ.setdefault("FLAGS_use_mkldnn", "0")
+            os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
             from paddleocr import PaddleOCR
         except ImportError as exc:
             raise OcrFailedError("图片识别组件（PaddleOCR）未安装，无法识别图片/扫描件") from exc
-        try:
-            # 3.x API：关闭文档方向/去畸变/行方向分类（数电票正置，省推理时间）
-            self._engine = PaddleOCR(
-                lang="ch",
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-                enable_mkldnn=False,
-            )
-        except TypeError:
-            self._engine = PaddleOCR(lang="ch")  # 老版本 API 兜底
+        # 作用：固定 CPU 模型，避免版本变化隐式启用方向、矫正等额外模型。
+        self._engine = PaddleOCR(
+            text_detection_model_name=detection, text_recognition_model_name=recognition,
+            text_det_limit_type="max", text_det_limit_side_len=736,
+            use_doc_orientation_classify=False, use_doc_unwarping=False,
+            use_textline_orientation=False, enable_mkldnn=False, device="cpu", cpu_threads=4,
+        )
 
     def recognize(self, image_path: str) -> str:
-        self._load()
-        try:
-            result = self._engine.predict(image_path)
-        except Exception as exc:
-            raise OcrFailedError("图片识别失败，请核对图片格式与清晰度") from exc
+        """串行复用同一预测器，防止批内并发初始化和推理串票。"""
+        with self._lock:
+            try:
+                self._load()
+                return self._read_rows(self._engine.predict(image_path))
+            except OcrFailedError:
+                raise
+            except MemoryError as exc:
+                raise OcrFailedError("图片识别资源不足，请压缩或稍后重试") from exc
+            except Exception as exc:
+                message = "图片识别模型不可用" if self._engine is None else "图片识别失败"
+                raise OcrFailedError(message + "，请改传数电票 XML 或稍后重试") from exc
+
+    @staticmethod
+    def _read_rows(result) -> str:
+        """按票面坐标恢复阅读顺序，低置信文本不能静默入审。"""
         rows: list[tuple[float, float, str]] = []  # (y, x, text)
         for res in result:
             data = getattr(res, "json", None)
@@ -702,6 +755,9 @@ class PaddleOcrProvider:
                 data = inner
             texts = data.get("rec_texts") or []
             boxes = data.get("rec_boxes") or []
+            scores = data.get("rec_scores") or []
+            if len(scores) != len(texts) or any(not (score >= 0.90) for score in scores):
+                raise OcrFailedError("图片文字不清晰，请核对票号、日期、金额和票种后重传")
             for text, box in zip(texts, boxes):
                 if not box:
                     rows.append((0.0, 0.0, text))
@@ -712,6 +768,13 @@ class PaddleOcrProvider:
 
 
 # ================= 统一入口（形态分派） =================
+
+def review_fields(invoice: dict) -> dict[str, str]:
+    """仅投影需对照原件的四个字段，金额按分显示并严格比对。"""
+    return {key: invoice[key] for key in ("invoice_no", "date", "invoice_type")} | {
+        "amount": f"{invoice['amount']:.2f}",
+    }
+
 
 class OcrTool:
     """发票票面识别：按票据形态分派到各解析层（docs/04 §3 统一入口，契约不变）"""
@@ -753,10 +816,21 @@ class OcrTool:
             if not parser.matches(raw):
                 continue
             try:
-                return parser.parse(raw)
+                data = parser.parse(raw)
+                # 业务：查重键必须完整，OCR 混淆的字母不能自动替换成数字。
+                number = data.get("invoice_no", "")
+                pattern = r"[0-9]{8,32}" if data.get("method") == "ocr" else r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+                if not re.fullmatch(pattern, number):
+                    raise OcrFailedError("发票号码不清晰或格式异常，请核对原件", "invoice_no")
+                return data
             except OcrFailedError as exc:
                 last_error = exc
                 if isinstance(parser, XmlInvoiceParser) and not _looks_like_invoice_xml(raw):
                     continue  # 宽嗅探误命中（非发票）→ 下一形态兜底；真发票走 raise
                 raise
+            except MemoryError as exc:
+                raise OcrFailedError("识别资源不足，请拆分或压缩后重传") from exc
+            except Exception as exc:
+                # 业务：隔离 PyMuPDF、Pillow 等解码异常，不回传库堆栈和本地路径。
+                raise OcrFailedError("票据文件损坏或格式不支持，请核对后重传") from exc
         raise last_error if last_error is not None else OcrFailedError("无法识别的票据文件格式")

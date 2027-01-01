@@ -13,6 +13,7 @@ from pathlib import Path
 from app.core.logging import get_logger, log_error, log_info, log_warning
 from app.core.money import to_money
 from app.shared.policies.errors import OcrFailedError
+from app.tools.ocr_tool import review_fields
 
 logger = get_logger("graphs.batch")
 
@@ -111,7 +112,21 @@ def process_ticket(container, request_id: str, business_type: str, t_input: dict
         invoice_data = ocr.extract_bytes(_source_bytes(container, t_input))
     except OcrFailedError as exc:
         log_error(logger, "发票识别失败", category="ocr_failed", error=str(exc), request_id=request_id)
-        return {"status": "rejected", "reject": _reject(t_input, None, "ocr_failed", str(exc), "请确认票面清晰后重新上传")}
+        reject = _reject(t_input, None, "ocr_failed", str(exc), "请核对原件并重新上传清晰票据或数电票 XML")
+        reject["field"] = exc.field
+        return {"status": "rejected", "reject": reject}
+    # 业务：以后端重读的原件为准，不信任前端票种、金额、识别方式或已核对标记。
+    if invoice_data.get("method") == "ocr":
+        review = t_input.get("ocr_review") or {}
+        fields = review_fields(invoice_data)
+        if review != fields:
+            names = {"invoice_no": "票号", "date": "日期", "amount": "金额", "invoice_type": "票种"}
+            wrong = [k for k, value in fields.items() if review.get(k) != value]
+            reject = _reject(t_input, invoice_data, "ocr_failed",
+                             "尚未核对或核对不一致：" + "、".join(names[k] for k in wrong),
+                             "请对照原件核对，识别有误请重新上传清晰票据")
+            reject["field"] = wrong[0] if wrong else "file"
+            return {"status": "rejected", "reject": reject}
     invoice_no = invoice_data.get("invoice_no", "")
     log_info(logger, "发票识别完成", invoice_no=invoice_no,
              invoice_type=invoice_data.get("invoice_type", ""), amount=invoice_data.get("amount", ""))

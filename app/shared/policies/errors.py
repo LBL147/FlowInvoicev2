@@ -15,6 +15,10 @@ class UnknownBusinessError(FlowInvoiceError):
 class OcrFailedError(FlowInvoiceError):
     """发票识别失败：票面无法解析"""
 
+    def __init__(self, message: str, field: str = "file"):
+        super().__init__(message)
+        self.field = field
+
 
 class AdvanceMissingError(FlowInvoiceError):
     """缺少有效事前申请：未申请或已过期/已失效"""

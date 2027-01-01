@@ -1,5 +1,6 @@
 # app/api/reimburse.py —— 报销提交 / 审批决策 / 出纳打款 / 状态查询
 # 业务：报销端上传提交、审核端/领导端决策、出纳端打款、状态查询；不含业务判断（判断在图里）
+import json
 from pathlib import Path
 from urllib.parse import quote
 
@@ -12,10 +13,12 @@ from app.api.service import (
     _live_state, _submission_status, decide, pay, request_view, retry_submission, start_reimbursement, visible_detail,
 )
 from app.container import Container
-from app.core.config import ASYNC_ENABLED
+from app.core.config import ALLOWED_UPLOAD_EXTENSIONS, ASYNC_ENABLED, MAX_UPLOAD_BYTES
 from app.core.ids import new_request_id
 from app.core.uploader import UploadValidationError
 from app.shared.access import allowed_actions, can_read_original, can_read_request
+from app.shared.policies.errors import OcrFailedError
+from app.tools.ocr_tool import review_fields
 
 router = APIRouter(prefix="/api", tags=["报销"], dependencies=[Depends(check_business_session)])
 
@@ -80,6 +83,23 @@ def _submit_uploads(container, uploads: list[UploadFile], meta: dict) -> list[di
     return inputs
 
 
+@router.post("/reimburse/recognize", summary="核对本次上传的票面，不保存、不入池")
+def recognize_upload(request: Request, user: CurrentUser, file: UploadFile):
+    """只识别本次请求的上传内容，不接受文件地址或历史单号。"""
+    require_permission(user, "reimburse.submit")
+    if Path(file.filename or "").suffix.lower() not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(400, "不支持的文件类型，请重新上传")
+    raw = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(400, "文件过大，请压缩后重新上传")
+    try:
+        data = _container(request).ocr.extract_bytes(raw)
+    except OcrFailedError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return JSONResponse({"fields": review_fields(data), "required": data["method"] == "ocr"},
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.post(
     "/reimburse",
     response_model=RequestDetail,
@@ -113,6 +133,7 @@ def submit_reimburse(
     mode: str = Form("advance", description="报销模式：advance=关联事前申请（默认）/ direct=直接报销（不关联，不进预算池）"),
     app_id: str = Form("", description="关联事前申请单号（advance 模式可空自动匹配；direct 模式忽略）"),
     parent_request_id: str = Form("", description="退回重提留痕：原报销单号（该单须已退回/作废）"),
+    ocr_reviews: str = Form("", description="按上传顺序逐票核对的四字段 JSON，仅与原件重识别结果比较"),
 ):
     """报销端：上传发票（1..10 张）→ 启动 Agent 闭环（返回首个挂起点，等待审核人员复核）"""
     require_permission(user, "reimburse.submit")
@@ -123,6 +144,18 @@ def submit_reimburse(
         raise HTTPException(status_code=400, detail="请至少上传一张发票文件")
     if len(uploads) > MAX_BATCH_FILES:
         raise HTTPException(status_code=400, detail=f"单次最多提交 {MAX_BATCH_FILES} 张发票，实际 {len(uploads)} 张")
+    try:
+        if len(ocr_reviews) > 16384:
+            raise ValueError
+        reviews = json.loads(ocr_reviews) if ocr_reviews else [None] * len(uploads)
+        if not isinstance(reviews, list) or len(reviews) != len(uploads) or any(
+            item is not None and (not isinstance(item, dict) or set(item) != {"invoice_no", "date", "invoice_type", "amount"} or
+                                  any(not isinstance(v, str) or len(v) > 128 for v in item.values()))
+            for item in reviews
+        ):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "核对信息与票据不匹配，请重新核对")
     # 作用：多票批不做逐票申报额比对（用户按票面申报），declared 只对单票调用面生效（差异比对仍逐票）
     meta = {
         "direction": direction,
@@ -139,6 +172,9 @@ def submit_reimburse(
     # 作用：上传解析为统一 DTO 列表（跨业务复用），再注入图；文件类型/大小非法 → 400（#65）
     try:
         invoice_inputs = _submit_uploads(container, uploads, meta)
+        for item, review in zip(invoice_inputs, reviews):
+            if review:
+                item["ocr_review"] = review
     except UploadValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     request_id = new_request_id()

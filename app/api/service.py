@@ -459,7 +459,7 @@ def request_view(container: Container, state: dict, user: Principal) -> dict:
         not terminal and clean.get("current_step") in ("review", "leader_decision")
     )
     meta = clean.get("invoice_input") or {}
-    hidden = {"file_path", "file_key"}
+    hidden = {"file_path", "file_key", "ocr_review"}
     originals = can_read_original(user, clean)
     if not originals:
         hidden.add("object_key")

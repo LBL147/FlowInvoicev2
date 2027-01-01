@@ -169,6 +169,14 @@ function json(method: string, body: unknown): RequestInit {
 /** 提交报销结果：异步模式=受理凭证(202) / 同步模式=完整详情 */
 export type SubmitResult = { accepted: true; request_id: string } | RequestDetail;
 
+export type ReviewFields = { invoice_no: string; date: string; amount: string; invoice_type: string };
+
+export function recognizeUpload(file: File) {
+  const body = new FormData();
+  body.append("file", file);
+  return request<{ fields: ReviewFields; required: boolean }>("/api/reimburse/recognize", { method: "POST", body });
+}
+
 /** 提交报销（multipart：发票文件 + 表单）
  *  异步模式（FLOWINVOICE_ASYNC=1）后端返回 202 受理凭证 → 前端用 request_id 轮询任务状态；
  *  同步模式返回完整详情（历史行为）。
