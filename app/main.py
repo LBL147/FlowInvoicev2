@@ -3,6 +3,7 @@
 import re
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
+from threading import Event, Thread
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -74,9 +75,19 @@ async def lifespan(app: FastAPI):
     removed = container.uploader.cleanup_stale()
     log_info(logger, "上传临时文件清理完成", removed=removed)
     log_info(logger, "FlowInvoice 已启动：依赖容器就绪，演示数据已种入")
+    # 业务：单进程同步部署无需 Redis 或 beat，禁止与异步调度重复运行。
+    if not ASYNC_ENABLED:
+        from app.tasks.sla_task import run_sync_scans
+
+        stop = Event()
+        scanner = Thread(target=run_sync_scans, args=(container, stop), name="approval-sla", daemon=True)
+        scanner.start()
     try:
         yield
     finally:
+        if not ASYNC_ENABLED:
+            stop.set()
+            scanner.join()
         container.image_ocr.close()
 
 

@@ -1,5 +1,6 @@
 """两种关系库存储共用的组织和身份读写，事务与占位符由各驱动适配。"""
 import json
+from datetime import datetime, timezone
 from abc import abstractmethod
 from contextlib import contextmanager
 from time import time
@@ -37,6 +38,18 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_employee ON auth_sessions(employee_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS inbox (
+    message_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    event TEXT NOT NULL,
+    permission TEXT NOT NULL,
+    title TEXT NOT NULL,
+    trace_id BIGINT UNIQUE REFERENCES messages(id),
+    read_at BIGINT,
+    UNIQUE (recipient, request_id, event)
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_owner ON inbox (recipient, permission, trace_id);
 CREATE TABLE IF NOT EXISTS finance_chats (
     owner_id TEXT NOT NULL REFERENCES auth_accounts(employee_id),
     chat_id TEXT NOT NULL,
@@ -197,6 +210,76 @@ class UserTransaction:
 
 class IdentityStorage(StorageProvider):
     """复用组织与会话 SQL，使 SQLite 和 PostgreSQL 的初始化、授权语义一致。"""
+
+    def deliver_message(self, request_id: str, to_role: str, title: str, content: str, *,
+                        recipient: str, event: str, permission: str, step: str) -> bool:
+        """先抢占业务事件，再写原单留痕。任何一步失败时整笔回滚。"""
+        with self._identity_db(write=True) as execute:
+            if step:
+                # 作用：SQLite 已取得写锁，PG 锁住目标单，防止旧扫描给已推进的步骤发催办。
+                lock = " FOR UPDATE" if self.audit_dialect == "postgres" else ""
+                if not execute("""SELECT request_id FROM requests WHERE request_id=?
+                                  AND status='in_review' AND current_step=?""" + lock, (request_id, step)).fetchone():
+                    return False
+            mid = uuid4().hex
+            inserted = execute("""INSERT INTO inbox (message_id, request_id, recipient, event, permission, title)
+                                  VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (recipient, request_id, event) DO NOTHING""",
+                               (mid, request_id, recipient, event, permission, title))
+            if not inserted.rowcount:
+                return False
+            trace = execute("""INSERT INTO messages (request_id, to_role, content, created_at)
+                               VALUES (?, ?, ?, ?) RETURNING id""",
+                            (request_id, to_role, f"{title}\n{content}",
+                             datetime.now(timezone.utc).isoformat(timespec="seconds"))).fetchone()
+            execute("UPDATE inbox SET trace_id=? WHERE message_id=?", (trace["id"], mid))
+            return True
+
+    def list_messages(self, request_id: str) -> list[dict]:
+        """保留旧单的角色留痕，新单带回明确收件人供详情裁剪。"""
+        with self._identity_db() as execute:
+            rows = execute("""SELECT m.*, i.recipient FROM messages m LEFT JOIN inbox i ON i.trace_id=m.id
+                              WHERE m.request_id=? ORDER BY m.id""", (request_id,))
+            messages = [dict(row) for row in rows.fetchall()]
+        for message in messages:
+            if isinstance(message["created_at"], datetime):
+                message["created_at"] = message["created_at"].isoformat()
+        return messages
+
+    def inbox(self, owner: str, permissions: list[str], page: int) -> dict:
+        """轮询只取计数。原单落库后才展示，旧留痕不按角色反推工号。"""
+        result = {"total": 0, "unread": 0, "items": []}
+        if not permissions:
+            return result
+        marks = ",".join("?" for _ in permissions)
+        scope = f"""FROM inbox i JOIN requests r ON r.request_id=i.request_id
+                    WHERE i.recipient=? AND i.permission IN ({marks})"""
+        with self._identity_db() as execute:
+            args = (owner, *permissions)
+            counts = execute("SELECT COUNT(*) AS total, COUNT(*)-COUNT(read_at) AS unread " + scope, args)
+            result.update(dict(counts.fetchone()))
+            if page:
+                rows = execute("""SELECT message_id, i.request_id, event, title, read_at,
+                                  (SELECT created_at FROM messages WHERE id=i.trace_id) AS created_at,
+                                  r.state_json """ + scope + " ORDER BY trace_id DESC LIMIT 10 OFFSET ?",
+                               (*args, (page - 1) * 10))
+                for row in rows.fetchall():
+                    item = dict(row)
+                    if isinstance(item["state_json"], str):
+                        item["state_json"] = json.loads(item["state_json"])
+                    if isinstance(item["created_at"], datetime):
+                        item["created_at"] = item["created_at"].isoformat()
+                    result["items"].append(item)
+        return result
+
+    def read_message(self, owner: str, permissions: list[str], message_id: str) -> bool:
+        """收件工号和实时权限均匹配才可写，重复点击保留首次阅读时间。"""
+        if not permissions:
+            return False
+        marks = ",".join("?" for _ in permissions)
+        with self._identity_db(write=True) as execute:
+            return bool(execute(f"""UPDATE inbox SET read_at=COALESCE(read_at, ?)
+                                    WHERE message_id=? AND recipient=? AND permission IN ({marks})""",
+                                (int(time()), message_id, owner, *permissions)).rowcount)
 
     def list_chats(self, owner: str) -> list[dict]:
         """只取目录字段，原问题序列留到打开时再取。"""

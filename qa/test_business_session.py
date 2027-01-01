@@ -2,7 +2,7 @@
 import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -113,17 +113,18 @@ def test_admin_boundary(client, server, api_batch):
 
 
 def test_protected_routes(client, server, api_batch):
-    """全部读写匿名拒绝，五个业务写入口都拒绝缺失、错误及跨会话令牌。"""
+    """全部读写匿名拒绝，业务写入口都拒绝缺失、错误及跨会话令牌。"""
     history = server[2]["history_request_id"]
     detail = f"/api/requests/{history}"
     job = f"/api/submissions/{history}"
-    reads = ["/api/requests", detail, detail + "/originals/sample", "/api/advances", "/api/submissions", job]
+    reads = ["/api/messages", "/api/requests", detail, detail + "/originals/sample", "/api/advances", "/api/submissions", job]
     writes = {
         "/api/advance": {"json": advance()},
         "/api/reimburse": {"files": ticket(api_batch)},
         detail + "/decide": {"json": {"action": "approve"}},
         detail + "/pay": {"json": {}},
         job + "/retry": {},
+        "/api/messages/missing/read": {},
     }
     for path in reads:
         assert client.get(path).status_code == 401, path
@@ -1418,3 +1419,117 @@ def test_chat_revoked_during_model_and_timeout(client, server, monkeypatch):
     finally:
         with storage.user_transaction(write=True) as tx:
             tx.change_role("1002", "employee", True)
+
+
+def test_personal_inbox(client, server, api_batch):
+    """收件人取自会话，旧角色留痕不回填，重试和越权标读不污染未读数。"""
+    from app.shared.access import ROLE_PERMISSIONS
+
+    owner = sign_in(client, server, "1001")
+    files = travel_file(api_batch, server, "INBOX-RETURN", "600.00")
+    rid = client.post("/api/reimburse", files=files, headers=owner, data={"mode": "direct"}).json()["request_id"]
+    container = client.app.state.container
+    storage = container.storage
+    path = "/api/requests/" + rid
+    reviewer = sign_in(client, server, "2001")
+    before = client.get("/api/messages").json()
+    first = before["items"][0]
+    assert first["can_open"] and first["request_id"] == rid and first["read_at"] is None
+    assert set(first) == {"request_id", "message_id", "title", "can_open", "read_at", "created_at"}
+    mark = "/api/messages/" + first["message_id"] + "/read"
+    storage.add_message(rid, "直属上级", "旧角色留痕")
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda _: container.notify_tool.notify_reviewer(rid, storage.get_request(rid)), range(2)))
+    assert len(client.get(path).json()["messages"]) == 2
+    assert client.get("/api/messages").json() == before
+    assert client.post(mark, headers=reviewer, json={"actor": "2003"}).status_code == 403
+    other = sign_in(client, server, "2003")
+    assert all(m["request_id"] != rid for m in client.get("/api/messages?employee_id=2001").json()["items"])
+    assert client.post(mark, headers=other).status_code == 404
+    reviewer = sign_in(client, server, "2001")
+    with patch.dict(ROLE_PERMISSIONS, reviewer=set()):
+        assert client.get("/api/messages").json() == {"total": 0, "unread": 0, "items": []}
+        assert client.post(mark, headers=reviewer).status_code == 404
+    assert client.get("/api/messages").json() == before
+    assert client.post(mark, headers=reviewer).status_code == 204
+    after = client.get("/api/messages").json()
+    assert after["unread"] == before["unread"] - 1 and after["items"][0]["read_at"]
+    assert client.post(mark, headers=reviewer).status_code == 204
+    assert client.get("/api/messages").json() == after
+    assert client.get("/api/messages?page=0").json() == {**after, "items": []}
+    returned = {"action": "return", "comment": "核对行程"}
+    for _ in range(2):
+        assert client.post(path + "/decide", headers=reviewer, json=returned).status_code == 200
+    sign_in(client, server, "1001")
+    items = [m for m in client.get("/api/messages").json()["items"] if m["request_id"] == rid]
+    assert len(items) == 1 and "已退回" in items[0]["title"]
+
+
+def test_inbox_sla(client, server, api_batch):
+    """按实际提交单模拟两级时钟，扫描不覆盖业务行、越权、重发或在批准后继续催办。"""
+    from app.tasks.sla_task import sla_sweep_once
+
+    owner = sign_in(client, server, "1001")
+    files = travel_file(api_batch, server, "INBOX-TIMER", "2100.00")
+    rid = client.post("/api/reimburse", files=files, headers=owner, data={"mode": "direct"}).json()["request_id"]
+    path = "/api/requests/" + rid
+    container = client.app.state.container
+    storage = container.storage
+    state = storage.get_request(rid)
+    start = datetime.fromisoformat(state["paused_at"])
+    decision = {"action": "approve", "comment": "已核对"}
+
+    def scan(clock):
+        # 作用：只模拟本单，避免推进其他用例的时间。
+        rows = [r for r in storage.list_requests(status="in_review") if r["request_id"] == rid]
+        with patch.object(storage, "list_requests", return_value=rows):
+            result = sla_sweep_once(container, clock)
+        return result["reminded"], result["escalated"]
+
+    def received():
+        return [m for m in client.get("/api/messages").json()["items"] if m["request_id"] == rid]
+
+    with patch.object(container.policies, "load", return_value={"approval_sla_hours": 0}):
+        assert scan(start + timedelta(days=5)) == (0, 0)
+    storage.upsert_request(rid, {**state, "sla": {"escalated_at": start.isoformat()}}, "in_review", "review")
+    assert scan(start + timedelta(days=5)) == (0, 0)
+    storage.upsert_request(rid, state, "in_review", "review")
+    assert scan(start + timedelta(hours=24, seconds=-1)) == (0, 0)
+    assert scan(start + timedelta(hours=24)) == (1, 0)
+    assert scan(start + timedelta(hours=71)) == (0, 0)
+    assert scan(start + timedelta(hours=72)) == (0, 1)
+    assert scan(start + timedelta(hours=73)) == (0, 0)
+    assert storage.get_request(rid) == state
+    leader = sign_in(client, server, "4001")
+    assert len(received()) == 1 and not received()[0]["can_open"]
+    assert client.post(path + "/decide", headers=leader, json=decision).status_code == 404
+    reviewer = sign_in(client, server, "2001")
+    assert len(received()) == 2 and all(m["can_open"] for m in received())
+    assert client.post(path + "/decide", headers=reviewer, json=decision).json()["current_step"] == "leader_decision"
+    second = storage.get_request(rid)
+    # 业务：检查点领先的旧行绝不能按复核发送，终审须从新锚点独立计时。
+    storage.upsert_request(rid, state, "in_review", "review")
+    with patch.object(container.notify_provider, "send") as send:
+        assert scan(start + timedelta(days=10)) == (0, 0)
+        send.assert_not_called()
+    storage.upsert_request(rid, second, "in_review", "leader_decision")
+    start = datetime.fromisoformat(second["paused_at"])
+    assert scan(start + timedelta(hours=23)) == (0, 0)
+    assert scan(start + timedelta(hours=24)) == (1, 0)
+    assert scan(start + timedelta(hours=72)) == (0, 1)
+    assert storage.get_request(rid) == second
+    cashier = sign_in(client, server, "3001")
+    assert len(received()) == 1 and not received()[0]["can_open"]
+    assert client.post(path + "/pay", headers=cashier, json={}).status_code == 404
+    leader = sign_in(client, server, "4001")
+    assert len(received()) == 3 and sum(m["can_open"] for m in received()) == 2
+    for _ in range(2):
+        assert client.post(path + "/decide", headers=leader, json=decision).json()["status"] == "approved"
+    assert scan(start + timedelta(days=10)) == (0, 0)
+    cashier = sign_in(client, server, "3001")
+    assert len(received()) == 2 and "待付款" in received()[0]["title"]
+    for code in (200, 403):
+        assert client.post(path + "/pay", headers=cashier, json={}).status_code == code
+    sign_in(client, server, "1001")
+    assert len(received()) == 1 and "模拟付款" in received()[0]["title"]
+    assert scan(start + timedelta(days=20)) == (0, 0)

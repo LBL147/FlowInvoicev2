@@ -414,16 +414,6 @@ class SqliteStorage(IdentityStorage):
             finally:
                 conn.close()
 
-    def list_messages(self, request_id: str) -> list[dict]:
-        with self._lock:
-            conn = self._conn()
-            try:
-                return [dict(r) for r in conn.execute(
-                    "SELECT * FROM messages WHERE request_id = ? ORDER BY id", (request_id,),
-                ).fetchall()]
-            finally:
-                conn.close()
-
     def add_email(self, request_id: str, to: str, subject: str, body: str) -> None:
         with self._lock:
             conn = self._conn()

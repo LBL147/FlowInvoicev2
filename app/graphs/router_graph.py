@@ -77,11 +77,10 @@ def build_router_graph(container):
         """邮件触达审批领导（审核人员批准后）"""
         # 业务：末级审批人=最终决策人（本闭环内）；真实场景按审批链逐级触发
         leader = state["approval_chain"][-1]
-        # 业务：档案邮箱可选，缺失时改用站内通知，不能阻断已指派的终审。
+        # 业务：终审始终投到指派工号，邮箱存在时再附加模拟邮件。
+        notify.notify_leader(state["request_id"], leader)
         if leader.get("email"):
             email.email_leader(state["request_id"], state, leader)
-        else:
-            notify.notify_leader(state["request_id"], leader)
         return {
             "current_step": "leader_decision",
             # 作用：把"审核人员通过"也记入审计记录（驾驶舱统计各级决策的基础）

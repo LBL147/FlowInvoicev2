@@ -23,7 +23,10 @@ if (users) assert.ok(process.env.PYTHON_DOTENV_DISABLED === "1" && !process.argv
 const reports = process.argv.includes("--reports");
 if (reports) assert.ok(!users && !rehearsal && !assistant && process.env.PYTHON_DOTENV_DISABLED === "1");
 const dashboard = rehearsal || reports || process.argv.includes("--dashboard");
-const chat = process.argv.includes("--chat");
+const messages = process.argv.includes("--messages");
+if (messages) assert.ok(!users && !dashboard && !assistant && !process.argv.includes("--online")
+  && process.env.PYTHON_DOTENV_DISABLED === "1");
+const chat = process.argv.includes("--chat") && !messages;
 if (chat) assert.ok(!users && !dashboard && !assistant && !process.argv.includes("--online")
   && process.env.PYTHON_DOTENV_DISABLED === "1");
 if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && process.env.PYTHON_DOTENV_DISABLED === "1");
@@ -51,7 +54,7 @@ async function verify(browser, directory, output, restart, adminPassword) {
   const viewport = narrow ? { width: 390, height: 844 } : wide ? { width: 1920, height: 1080 } : { width: 1366, height: 768 };
   let context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
     ...(rehearsal ? { serviceWorkers: "block", recordVideo: { dir: output, size: viewport } } : {}) });
-  if (rehearsal || chat) await context.route("**/*", route =>
+  if (rehearsal || chat || messages || reports) await context.route("**/*", route =>
     new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   let page = await context.newPage();
   page.setDefaultTimeout(9000);
@@ -154,7 +157,7 @@ async function verify(browser, directory, output, restart, adminPassword) {
     assert.equal(await button("财务看板").isVisible(), ["3001", "4001"].includes(id));
     const scope = menus.includes("我的报销") ? "employee_id=" + id
       : menus.includes("审批中心") ? "approver_id=" + id : "status=approved";
-    assert.deepEqual([...homeQueries], ["/api/requests?" + scope]);
+    assert.deepEqual([...homeQueries].sort(), ["/api/messages?page=0", "/api/requests?" + scope]);
     homeQueries = null;
     if (!stay) {
       // 作用：旧用例从新的默认首页进入原业务页，保留原菜单、标题和键盘断言。
@@ -220,8 +223,8 @@ async function verify(browser, directory, output, restart, adminPassword) {
     await page.locator(".decision").getByRole("button", { name: "关闭详情" }).click();
     await page.getByRole("dialog").waitFor({ state: "hidden" });
   };
-  if (chat || dashboard || assistant || process.argv.includes("--workbench") || process.argv.includes("--detail")) {
-    const script = chat ? "./browser_chat.cjs" : dashboard ? "./browser_dashboard.cjs" : assistant ? "./browser_assistant.cjs"
+  if (messages || chat || dashboard || assistant || process.argv.includes("--workbench") || process.argv.includes("--detail")) {
+    const script = messages ? "./browser_messages.cjs" : chat ? "./browser_chat.cjs" : dashboard ? "./browser_dashboard.cjs" : assistant ? "./browser_assistant.cjs"
       : process.argv.includes("--detail") ? "./browser_detail.cjs" : "./browser_workbench.cjs";
     await require(script)({
       online, output, base, browser, password, show, reports,
@@ -883,7 +886,7 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = (chat ? "s16-11-" : reports ? "s16-09-" : delivery ? "s16-07-" : organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
+  const name = (messages ? "s16-12-" : chat ? "s16-11-" : reports ? "s16-09-" : delivery ? "s16-07-" : organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
   const created = spawnSync(python, upgrade ? ["-m", "qa.delivery_upgrade", "paid", name] :
@@ -894,7 +897,7 @@ async function main() {
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve(chat ? "output/playwright/s16-11" : reports ? "output/playwright/s16-09" : delivery ? "output/playwright/s16-07" : audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
+  const evidence = path.resolve(messages ? "output/playwright/s16-12" : chat ? "output/playwright/s16-11" : reports ? "output/playwright/s16-09" : delivery ? "output/playwright/s16-07" : audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
@@ -947,7 +950,7 @@ async function main() {
     await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
     await ready(web, base + "/api/auth/me", 401);
     browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
-      args: rehearsal || users || reports || chat ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+      args: rehearsal || users || reports || chat || messages ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
     if (audit && dashboard) await verify(browser, path.resolve(root, batch), output, restart);
     if (users) return await require("./browser_users.cjs")({
       browser, base, output, restart, adminPassword, organization, audit, password, delivery, upgrade, directory: path.resolve(root, batch),
@@ -966,6 +969,6 @@ async function main() {
 main().catch((error) => {
   if (rehearsal) console.error(error.message.match(/net::ERR_[A-Z_]+/)?.[0] ?? "S14");
   // 作用：浏览器原始异常可能包含表单值，只输出失败阶段与代码位置。
-  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(chat|audit|organization|users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
+  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(messages|chat|audit|organization|users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
   process.exitCode = 1;
 });

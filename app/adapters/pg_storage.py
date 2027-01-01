@@ -445,18 +445,6 @@ class PgStorage(IdentityStorage):
             )
             conn.commit()
 
-    def list_messages(self, request_id: str) -> list[dict]:
-        with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT * FROM messages WHERE request_id = %s ORDER BY id", (request_id,),
-            ).fetchall()
-        out = []
-        for row in rows:
-            d = dict(row)
-            d["created_at"] = d["created_at"].isoformat()
-            out.append(d)
-        return out
-
     def add_email(self, request_id: str, to: str, subject: str, body: str) -> None:
         with self._conn() as conn:
             conn.execute(

@@ -328,3 +328,19 @@ button.dashboard-metric { cursor: pointer; }
 .ocr-review .ant-checkbox-wrapper {
   margin-top: 8px;
 }
+
+/* 个人消息沿用工作台的标题层级，窄屏保留工号和铃铛。 */
+.topbar .message-bell { font-size: 19px; color: var(--ant-color-text-heading); }
+.inbox .ant-drawer-body { padding-block: 0 20px; }
+.inbox-item { padding: 16px 0; border-bottom: 1px solid var(--ant-color-border-secondary); }
+.inbox-item time { color: var(--ant-color-text-secondary); font-size: 13px; }
+.inbox-item p { margin: 8px 0; overflow-wrap: anywhere; font-weight: 600; }
+.inbox-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.inbox .ant-pagination { margin-top: 16px; }
+@media (max-width: 480px) {
+  .shell .topbar { gap: 2px; }
+  .topbar .ant-btn { padding-inline: 4px; }
+  .identity { margin-inline: 6px; min-width: 0; }
+  .identity strong, .identity small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .topbar h1 { flex-shrink: 0; }
+}

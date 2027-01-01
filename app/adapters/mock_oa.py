@@ -60,11 +60,14 @@ class MockNotifyProvider(NotifyProvider):
     def __init__(self, storage):
         self._storage = storage
 
-    def send(self, request_id: str, to_role: str, title: str, content: str) -> None:
-        # 作用：结构化日志 + 写入 messages 表
-        # 业务：真实实现调用钉钉/企微/站内信；留痕供驾驶舱/审核端展示
-        log_info(logger, f"[通知] {to_role} | {title}\n    {content}", to_role=to_role, title=title)
-        self._storage.add_message(request_id, to_role, f"{title}\n{content}")
+    def send(self, request_id: str, to_role: str, title: str, content: str, *,
+             recipient: str, event: str, permission: str, step: str = "") -> bool:
+        """模拟通知只记录实际送达，重试不重复打印正文。"""
+        sent = self._storage.deliver_message(request_id, to_role, title, content, recipient=recipient,
+                                             event=event, permission=permission, step=step)
+        if sent:
+            log_info(logger, "站内消息已送达", request_id=request_id, event_type=event)
+        return sent
 
 
 class MockEmailProvider(EmailProvider):

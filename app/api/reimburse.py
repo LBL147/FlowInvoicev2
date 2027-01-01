@@ -4,13 +4,14 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from app.api.auth import CurrentUser, check_business_session, require_permission
-from app.api.schemas import DecideRequest, PayRequest, RequestDetail, RequestSummary, SubmissionStatus
+from app.api.schemas import DecideRequest, Inbox, PayRequest, RequestDetail, RequestSummary, SubmissionStatus
 from app.api.service import (
-    _live_state, _submission_status, decide, pay, request_view, retry_submission, start_reimbursement, visible_detail,
+    _live_state, _submission_status, decide, pay, personal_inbox, request_view, retry_submission,
+    start_reimbursement, visible_detail,
 )
 from app.container import Container
 from app.core.config import ALLOWED_UPLOAD_EXTENSIONS, ASYNC_ENABLED, MAX_UPLOAD_BYTES
@@ -439,3 +440,16 @@ def list_requests(
         visible=lambda state: can_read_request(user, state),
         actions=lambda state: allowed_actions(user, state, container.users),
     )
+
+
+@router.get("/messages", response_model=Inbox)
+def messages(request: Request, user: CurrentUser, page: int = Query(1, ge=0, le=1000000)):
+    """收件人取自会话。第 0 页供铃铛轮询使用。"""
+    return personal_inbox(request.app.state.container, user, page)
+
+
+@router.post("/messages/{message_id}/read", status_code=204)
+def mark_read(message_id: str, request: Request, user: CurrentUser):
+    """本人重复标记幂等，越权和不存在返回相同结果。"""
+    if not request.app.state.container.storage.read_message(user.employee_id, user.permissions, message_id):
+        raise HTTPException(404, "消息不存在")

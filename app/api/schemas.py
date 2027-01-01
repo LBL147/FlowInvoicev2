@@ -260,3 +260,20 @@ class AdvanceDetail(BaseModel):
     created_at: str = Field("", description="创建时间")
     reserved_amount: Optional[float] = Field(0, description="已占用合计（approved 报销单按票面累计，列表接口附）")
     remaining_amount: Optional[float] = Field(0, description="剩余额度 = 预估 - 已占用（可为负=超支）")
+
+
+class InboxItem(BaseModel):
+    """个人消息摘要。单据详情和审批动作须独立鉴权。"""
+    message_id: str
+    request_id: str
+    title: str
+    created_at: str
+    read_at: int | None
+    can_open: bool
+
+
+class Inbox(BaseModel):
+    """页码为零时只返回计数和空列表。"""
+    total: int
+    unread: int
+    items: list[InboxItem]

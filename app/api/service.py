@@ -104,7 +104,7 @@ def _stamp_pause(state: dict) -> dict:
 
     何时处于人工挂起：current_step=review/leader_decision 且非终态。
     作用：SLA 催办/升级以 paused_at 为锚（每级审批重新计时），而**不是**行 updated_at——
-          beat 催办写行会刷新 updated_at，用它作锚会把时钟无限往后推、升级永不触发。
+          行可能被其他操作更新，催办本身只追加消息，不修改挂起起点。
          paused_at 只落行快照（不经图），checkpoint 通道值不含它，decide 恢复后由本函数按新环节重记。
     """
     step = state.get("current_step", "")
@@ -509,3 +509,14 @@ def request_view(container: Container, state: dict, user: Principal) -> dict:
         "messages": messages,
         "emails": emails,
     }
+
+
+def personal_inbox(container: Container, user: Principal, page: int) -> dict:
+    """只返回个人标题。监督和小额告知不提供单据入口，普通消息按实时单据范围跳转。"""
+    result = container.storage.inbox(user.employee_id, user.permissions, page)
+    for item in result["items"]:
+        state = item.pop("state_json")
+        event = item.pop("event")
+        item["can_open"] = (event != "inform" and not event.startswith("escalate:")
+                            and can_read_request(user, _live_state(container, item["request_id"], state)))
+    return result

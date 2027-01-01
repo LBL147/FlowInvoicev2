@@ -14,6 +14,7 @@ import type {
   DashboardQuery,
   EmployeeProfile,
   Organization,
+  Inbox,
   Position,
   UserDirectory,
   UserFilters,
@@ -66,6 +67,14 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await send(path, init)).json();
+}
+
+export function getInbox(page: number) {
+  return request<Inbox>("/api/messages?page=" + page);
+}
+
+export async function markRead(id: string) {
+  await send("/api/messages/" + encodeURIComponent(id) + "/read", { method: "POST" });
 }
 
 export function getMe(signal: AbortSignal) {

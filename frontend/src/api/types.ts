@@ -406,3 +406,18 @@ export interface AssistantReply {
   as_of: string;
   fallback_reason?: string;
 }
+
+export interface InboxItem {
+  message_id: string;
+  request_id: string;
+  title: string;
+  created_at: string;
+  read_at: number | null;
+  can_open: boolean;
+}
+
+export interface Inbox {
+  total: number;
+  unread: number;
+  items: InboxItem[];
+}

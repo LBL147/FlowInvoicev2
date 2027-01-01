@@ -267,6 +267,11 @@ class AccessService:
                 if node.get("email"):
                     addresses.add(node["email"])
         request_id = state["request_id"]
-        messages = [m for m in self.storage.list_messages(request_id) if m["to_role"] in roles]
+        # 业务：新留痕还须匹配实际收件人，历史消息仅沿用原单可见范围。
+        messages = []
+        for message in self.storage.list_messages(request_id):
+            recipient = message.pop("recipient", None)
+            if message["to_role"] in roles and recipient in (None, user.employee_id):
+                messages.append(message)
         emails = [e for e in self.storage.list_emails(request_id) if e["to_address"] in addresses] if addresses else []
         return messages, emails

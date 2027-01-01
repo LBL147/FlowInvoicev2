@@ -86,7 +86,7 @@ class Container:
         self.ocr = OcrTool(image_ocr=self.image_ocr)
         self.verify_tool = VerifyTool(verify_provider)
         self.advance_tool = AdvanceTool(advance_service)
-        self.notify_tool = NotifyTool(notify_provider)
+        self.notify_tool = NotifyTool(notify_provider, users)
         self.email_tool = EmailTool(email_provider)
 
         # 制度条款 RAG（非结构化政策文本 → 按场景检索依据）

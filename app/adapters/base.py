@@ -52,8 +52,9 @@ class NotifyProvider(ABC):
     """站内 / IM 通知（审核人、报销人、审批链、财务）"""
 
     @abstractmethod
-    def send(self, request_id: str, to_role: str, title: str, content: str) -> None:
-        """给某角色/人发一条通知"""
+    def send(self, request_id: str, to_role: str, title: str, content: str, *,
+             recipient: str, event: str, permission: str, step: str = "") -> bool:
+        """按实际收件工号投递，仅首次写入返回真。"""
 
 
 class EmailProvider(ABC):
@@ -216,6 +217,19 @@ class StorageProvider(ABC):
     @abstractmethod
     def add_message(self, request_id: str, to_role: str, content: str) -> None:
         """记录一条通知（演示留痕/驾驶舱查看）"""
+
+    @abstractmethod
+    def deliver_message(self, request_id: str, to_role: str, title: str, content: str, *,
+                        recipient: str, event: str, permission: str, step: str) -> bool:
+        """同一事务记录个人消息和原单留痕，催办前复核待审步骤。"""
+
+    @abstractmethod
+    def inbox(self, owner: str, permissions: list[str], page: int) -> dict:
+        """仅列本人的授权消息，页码为零时只查计数。"""
+
+    @abstractmethod
+    def read_message(self, owner: str, permissions: list[str], message_id: str) -> bool:
+        """只标记当前收件人的消息。"""
 
     @abstractmethod
     def list_messages(self, request_id: str) -> list[dict]:

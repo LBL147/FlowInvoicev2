@@ -5,6 +5,7 @@ import {
 } from "@ant-design/icons";
 import { App as AntApp, Avatar, Button, Drawer, Empty, Grid, Layout, Menu } from "antd";
 import { useEffect, useRef, useState } from "react";
+import { MessageCenter } from "./components/MessageCenter";
 import { Brand } from "./components/Brand";
 import { RoleProvider, useRole } from "./context/RoleContext";
 import { AdvancePage } from "./pages/AdvancePage";
@@ -145,6 +146,7 @@ function Shell() {
             onClick={() => narrow ? setOpen(true) : setCollapsed(!collapsed)} />
           <h1>{title}</h1>
           {mode}
+          {authorized && <MessageCenter />}
           <div className="identity">
             <Avatar size={36}>{user.name[0]}</Avatar>
             <div><strong>{user.name}</strong><small>{user.dept} · {user.employee_id}</small></div>
