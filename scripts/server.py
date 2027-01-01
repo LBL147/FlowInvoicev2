@@ -10,8 +10,6 @@ from scripts.seed_demo import BATCHES, ROOT, configure_demo, seed_batch
 
 
 def create_app():
-    from fastapi.staticfiles import StaticFiles
-
     path = Path(os.environ.get("FLOWINVOICE_SECRET_FILE", "/run/secrets/server.json"))
     settings = json.loads(path.read_text(encoding="utf-8-sig"))
     name = os.environ.get("FLOWINVOICE_SERVER_BATCH", "s15-server")
@@ -52,10 +50,16 @@ def create_app():
             yield
 
     app.router.lifespan_context = lifespan
+    mount_web(app)
+    return app
+
+
+def mount_web(app):
+    """部署与离线浏览器验收使用同一健康检查，静态站点必须最后挂载。"""
+    from fastapi.staticfiles import StaticFiles
 
     @app.get("/healthz", include_in_schema=False)
     def health():
         return {"status": "ok"}
 
     app.mount("/", StaticFiles(directory=os.environ.get("FLOWINVOICE_UI_DIR", ROOT / "web"), html=True))
-    return app

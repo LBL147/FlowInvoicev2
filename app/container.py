@@ -82,7 +82,8 @@ class Container:
         # 业务：PaddleOcrProvider 惰性加载——组件未装时图片/扫描识别明确降级报错，
         #       XML/文本等核心格式不受影响（docs/04 §3.1 降级故事）
         # 业务：票面残缺须由员工补正，不得发送给外部模型猜测或覆盖冲突。
-        self.ocr = OcrTool(image_ocr=PaddleOcrProvider())
+        self.image_ocr = PaddleOcrProvider(isolate=sys.platform == "linux")
+        self.ocr = OcrTool(image_ocr=self.image_ocr)
         self.verify_tool = VerifyTool(verify_provider)
         self.advance_tool = AdvanceTool(advance_service)
         self.notify_tool = NotifyTool(notify_provider)

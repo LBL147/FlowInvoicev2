@@ -6,11 +6,14 @@
 #   - 契约分两层：核心字段（缺→退回）+ 扩展字段（尽力，缺→null，带 source 标注）
 #   - 图片/扫描 OCR 只承诺核心字段，扩展字段尽力而为（表格排版结构上不可靠，不把幻觉当权威）
 import io
+import multiprocessing
 import os
 import re
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import date
 from pathlib import Path
 from threading import Lock
@@ -693,9 +696,19 @@ class PaddleOcrProvider:
           L3 扫描 PDF 与 L5 图片共用同一 provider（docs/04 §3.1）
     """
 
-    def __init__(self):
+    def __init__(self, *, isolate=False):
         self._engine = None
         self._lock = Lock()
+        # 业务：Linux 服务隔离持有解释器锁的推理。守护型任务进程本身已隔离，不能再派生子进程。
+        self._isolate = isolate and not multiprocessing.current_process().daemon
+        self._pool = None
+
+    def close(self):
+        """服务停止时回收本地推理进程，不影响原件和模型缓存。"""
+        with self._lock:
+            if self._pool is not None:
+                self._pool.shutdown()
+                self._pool = None
 
     def _load(self):
         if self._engine is not None:
@@ -727,8 +740,19 @@ class PaddleOcrProvider:
         """串行复用同一预测器，防止批内并发初始化和推理串票。"""
         with self._lock:
             try:
+                if self._isolate:
+                    # 作用：spawn 避免继承多线程服务的锁和数据库连接。只传临时文件路径，等读完才释放原件副本。
+                    if self._pool is None:
+                        self._pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+                    return self._pool.submit(_recognize_in_worker, image_path).result()
                 self._load()
                 return self._read_rows(self._engine.predict(image_path))
+            except BrokenProcessPool as exc:
+                # 业务：本次明确拒收，后续上传可以重新加载模型，绝不重放业务提交。
+                if self._pool is not None:
+                    self._pool.shutdown(wait=False)
+                    self._pool = None
+                raise OcrFailedError("图片识别进程不可用，请改传数电票 XML 或稍后重试") from exc
             except OcrFailedError:
                 raise
             except MemoryError as exc:
@@ -765,6 +789,14 @@ class PaddleOcrProvider:
                 rows.append((*_box_min_xy(box), text))
         rows.sort(key=lambda r: (r[0], r[1]))  # 左上 → 右下 阅读顺序
         return "\n".join(r[2] for r in rows)
+
+
+_worker_provider = PaddleOcrProvider()
+
+
+def _recognize_in_worker(image_path: str) -> str:
+    """子进程内惰性加载并复用唯一模型，只将识别文本返回服务。"""
+    return _worker_provider.recognize(image_path)
 
 
 # ================= 统一入口（形态分派） =================

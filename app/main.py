@@ -74,7 +74,10 @@ async def lifespan(app: FastAPI):
     removed = container.uploader.cleanup_stale()
     log_info(logger, "上传临时文件清理完成", removed=removed)
     log_info(logger, "FlowInvoice 已启动：依赖容器就绪，演示数据已种入")
-    yield
+    try:
+        yield
+    finally:
+        container.image_ocr.close()
 
 
 app = FastAPI(

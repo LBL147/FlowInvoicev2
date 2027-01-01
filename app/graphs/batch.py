@@ -3,9 +3,7 @@
 #       OCR 识别 → 确定性硬闸门（票种/抬头/时限/非法金额/未来日期）→ 验真 → 发票池原子入池（active 唯一索引）。
 #       #106 F-1：硬闸门整体前移到验真(入池)之前——坏票/错票/超期票从不占用发票池，拒绝原因即重传依据；
 #       假票/重复/超期属"重传也解决不了"的硬性拦截，发票池天然挡下。
-#       各票经全局共享线程池并行（OCR 等 I/O 重活），as_completed 后按下标归位，顺序确定不随线程完成乱序。
-# 并发前提：storage 每次操作独立连接 + 全局锁（见 SqliteStorage 注释）——DB 写天然串行化，无竞态；
-#       批内只是把"识别/验真/读票面"这些纯 I/O 摊到线程，入池仍原子。
+#       批内并行识别和验真，按上传顺序登记合格票。跨批并发由活动票号唯一索引兜底。
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
@@ -95,14 +93,13 @@ def _source_bytes(container, t_input: dict) -> bytes:
 
 
 def process_ticket(container, request_id: str, business_type: str, t_input: dict) -> dict:
-    """处理单张票：识别 → 硬闸门 → 验真入池 → 产出 accepted ticket 或 rejected 原因
+    """并行处理单张票：识别 → 硬闸门 → 验真，登记前不占用票号。
 
-    返回 {"status": "accepted", "ticket": {...}} 或 {"status": "rejected", "reject": {...}}。
+    返回 {"status": "verified", "ticket": {...}} 或 {"status": "rejected", "reject": {...}}。
     非业务异常（DB/OCR 系统故障）向上抛，由 run_submit_pipeline 兜底释放已入池占用后重抛。
     """
     ocr = container.ocr
     verify_tool = container.verify_tool
-    storage = container.storage
     policy = container.policies.load(business_type)
     threshold = to_money(container.amount_threshold)
 
@@ -184,11 +181,28 @@ def process_ticket(container, request_id: str, business_type: str, t_input: dict
                 f"票面日期（{invoice_data['date']}）距今 {age} 天，超过报销时限 {int(deadline_days)} 天",
                 "请核对票面日期；超期票据原则上不可报销，特殊情形请走人工特批")}
 
-    # ---------- ④ 验真（真伪）+ 发票池原子入池（查重；active 唯一索引兜底并发） ----------
+    # ---------- ④ 验真。失败票不参与同号票的顺序选择 ----------
     result = verify_tool.check(invoice_data)
     if not result.get("verified"):
         return {"status": "rejected", "reject": _reject(
             t_input, invoice_data, "verify_failed", result.get("note", "验真失败"), "请核对发票真伪后重新提交")}
+    return {
+        "status": "verified",
+        "ticket": {
+            "invoice_input": t_input,
+            "invoice_data": invoice_data,
+            "verification": result,
+            **_recognition(invoice_data),
+            "amount_check": amount_check,
+            "compliance_checks": [],  # 软闸门在请求级 check_compliance 节点逐票补写
+        },
+    }
+
+
+def _register_ticket(storage, request_id: str, ticket: dict) -> dict:
+    """按上传顺序原子入池，同号时保留第一张通过校验的原件及其金额。"""
+    t_input, invoice_data = ticket["invoice_input"], ticket["invoice_data"]
+    invoice_no = invoice_data["invoice_no"]
     registered = storage.add_invoice({
         **invoice_data,
         "request_id": request_id,
@@ -203,18 +217,8 @@ def process_ticket(container, request_id: str, business_type: str, t_input: dict
             t_input, invoice_data, "duplicate_invoice",
             "该发票已报销或正在报销流程中，请勿重复提交",
             "请核对票号；若确属本人待报销单据请走人工复核")}
-    log_info(logger, "发票验真通过并已入发票池", verified=result.get("verified"), invoice_no=invoice_no)
-    return {
-        "status": "accepted",
-        "ticket": {
-            "invoice_input": t_input,
-            "invoice_data": invoice_data,
-            "verification": result,
-            **_recognition(invoice_data),
-            "amount_check": amount_check,
-            "compliance_checks": [],  # 软闸门在请求级 check_compliance 节点逐票补写
-        },
-    }
+    log_info(logger, "发票验真通过并已入发票池", verified=True, invoice_no=invoice_no)
+    return {"status": "accepted", "ticket": ticket}
 
 
 def run_process_batch(container, state: dict) -> dict:
@@ -238,7 +242,13 @@ def run_process_batch(container, state: dict) -> dict:
     workers = min(MAX_BATCH_WORKERS, max(1, batch_size))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(process_ticket, container, request_id, business_type, t) for t in inputs]
-        results = [f.result() for f in futures]  # 异常在此上抛 → run_submit_pipeline 兜底释放已入池占用
+        # 业务：先完成并行检查，再顺序登记；即使后一张先识别完，也不能抢占前票的票号。
+        results = []
+        for future in futures:
+            result = future.result()
+            if result["status"] == "verified":
+                result = _register_ticket(container.storage, request_id, result["ticket"])
+            results.append(result)
 
     # 作用：futures 按原上传顺序取回。先绑定单内引用，再拆分，拒收不会导致后票重排。
     for index, (source, result) in enumerate(zip(inputs, results), 1):

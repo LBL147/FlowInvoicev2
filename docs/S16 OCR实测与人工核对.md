@@ -86,7 +86,7 @@ node qa/browser_session.cjs "$d/web" --delivery
 git diff --check
 ```
 
-Linux 复现使用独立的 `fi08-xxxxxxxx` WSL2 实例。按上述版本在 `/opt/ocr` 建 venv，安装 Dockerfile 的系统依赖和服务端依赖。将 app、scripts/seed_demo.py、scripts/offline/sitecustomize.py、qa/ocr_*.py、当批 samples 和 web 放到全新 /srv/flow，创建 UID/GID 10001 的 flow 用户，授权其写 .flowinvoice、results 和自己的缓存。官方模型包放在 /srv/models。以下在该专用实例中执行，每次 isolated 调用创建新容器。
+Linux 复现使用独立的 `fi08-xxxxxxxx` WSL2 实例。按上述版本在 `/opt/ocr` 建 venv，安装 Dockerfile 的系统依赖和服务端依赖。将 app、scripts/seed_demo.py、scripts/server.py、scripts/offline/sitecustomize.py、qa/ocr_*.py、当批 samples 和 web 放到全新 /srv/flow，创建 UID/GID 10001 的 flow 用户，授权其写 .flowinvoice、results 和自己的缓存。官方模型包放在 /srv/models。以下在该专用实例中执行，每次 isolated 调用创建新容器。
 
 ```bash
 cd /srv/flow

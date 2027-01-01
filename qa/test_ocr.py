@@ -1,10 +1,48 @@
 """S16-08 关键字段和模型异常回归。真实权重、耗时另由 qa.ocr_samples 实测。"""
-from unittest.mock import Mock
+from concurrent.futures.process import BrokenProcessPool
+from threading import Event
+from unittest.mock import Mock, patch
 
 import pytest
 
 from app.shared.policies.errors import OcrFailedError
 from app.tools.ocr_tool import OcrTool, PaddleOcrProvider, _parse_amount
+
+
+def test_same_invoice_keeps_first_valid_upload():
+    """后上传的同号票先识别完成，审批原件、金额和发票池仍须对应首张合格票。"""
+    from app.graphs import batch
+
+    container = Mock(amount_threshold=0.1)
+    container.policies.load.return_value = {}
+    container.verify_tool.check.return_value = {"verified": True}
+    container.storage.add_invoice.side_effect = [True, False]
+    container.storage.find_invoice.return_value = {"request_id": "joint"}
+    container.object_storage.get.side_effect = lambda key: key.encode()
+    container.ocr.extract_bytes.side_effect = lambda raw: {
+        "invoice_no": "88012206", "date": "2026-08-01", "invoice_type": "酒店发票",
+        "amount": {b"invalid": 0, b"first": 450.01, b"second": 450.02}[raw],
+    }
+    inputs = [{"object_key": key} for key in ("invalid", "first", "second")]
+    finished = Event()
+    process = batch.process_ticket
+
+    def reverse_finish(container, request_id, business_type, item):
+        """用事件保证后票先完成，避免通过睡眠猜测线程先后。"""
+        if item["object_key"] == "first":
+            assert finished.wait(5)
+        result = process(container, request_id, business_type, item)
+        if item["object_key"] == "second":
+            finished.set()
+        return result
+
+    with patch.object(batch, "process_ticket", reverse_finish):
+        state = batch.run_process_batch(container, {"request_id": "joint", "invoice_inputs": inputs})
+    assert [r["upload_index"] for r in state["tickets"]] == [2]
+    assert state["total_amount"] == 450.01
+    assert [(r["upload_index"], r["category"]) for r in state["rejected"]] == [
+        (1, "invalid_amount"), (3, "duplicate_invoice")]
+    assert [c.args[0]["file_key"] for c in container.storage.add_invoice.call_args_list] == ["first", "second"]
 
 
 @pytest.mark.parametrize("amount", ["NaN", "1e3", "528,50", "52 850", "52.850", "￥", "1.02.50", "壹佰佰元整"])
@@ -54,6 +92,35 @@ def test_low_confidence():
     """低分文本不可仅凭一串看似正确的数字放行。"""
     with pytest.raises(OcrFailedError):
         PaddleOcrProvider._read_rows([dict(rec_texts=["票号：12345678"], rec_scores=[0.4], rec_boxes=[[1, 1, 2, 2]])])
+
+
+def test_isolated_ocr_recovers_after_worker_exit():
+    """进程中断时明确拒收，下一张票新建预测进程，正常退出时回收。"""
+    provider = PaddleOcrProvider(isolate=True)
+    failed, fresh = Mock(), Mock()
+    failed.submit.return_value.result.side_effect = BrokenProcessPool("private")
+    fresh.submit.return_value.result.return_value = "合成票"
+    with patch("app.tools.ocr_tool.ProcessPoolExecutor", side_effect=[failed, fresh]) as create:
+        with pytest.raises(OcrFailedError, match="识别进程不可用"):
+            provider.recognize("failed.png")
+        failed.shutdown.assert_called_once_with(wait=False)
+        assert provider.recognize("next.png") == provider.recognize("same-worker.png") == "合成票"
+        assert create.call_count == 2
+        provider.close()
+        fresh.shutdown.assert_called_once_with()
+
+
+def test_isolated_ocr_without_models(monkeypatch, api_batch):
+    """真实 spawn 在无模型时返回可操作的拒收原因，不下载权重或泄露临时路径。"""
+    monkeypatch.setenv("FLOWINVOICE_OCR_OFFLINE", "1")
+    monkeypatch.setenv("PADDLE_PDX_CACHE_HOME", str(api_batch / "empty-model-cache"))
+    provider = PaddleOcrProvider(isolate=True)
+    try:
+        with pytest.raises(OcrFailedError, match="离线缓存不完整") as error:
+            provider.recognize("private.png")
+        assert "private" not in str(error.value)
+    finally:
+        provider.close()
 
 
 @pytest.mark.parametrize("extra,field", [
