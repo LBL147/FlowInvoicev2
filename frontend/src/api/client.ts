@@ -4,6 +4,9 @@ import type {
   AuditFilters,
   AuditList,
   AssistantReply,
+  FinanceChat,
+  FinanceScope,
+  FinanceTurn,
   DashboardDetails,
   DashboardExport,
   DashboardFilters,
@@ -138,8 +141,22 @@ export function getAssistantMode() {
   return request<{ online: boolean }>("/api/assistant/capabilities");
 }
 
-export function askFinance(body: { scope: string; question: string; request_id?: string; month?: string; online: boolean }) {
-  return request<AssistantReply>("/api/assistant/finance", json("POST", body));
+export function askFinance(body: { scope: FinanceScope; question: string; request_id?: string; month?: string;
+  online: boolean; chat_id?: string; revision?: number }) {
+  return request<AssistantReply & { chat_id: string; revision: number; month: string | null; asked_at: string }>(
+    "/api/assistant/finance", json("POST", body));
+}
+
+export function listFinanceChats() {
+  return request<(FinanceChat & { title: string; updated_at: string })[]>("/api/assistant/conversations");
+}
+
+export function getFinanceChat(id: string) {
+  return request<FinanceChat & { month: string | null; turns: FinanceTurn[] }>("/api/assistant/conversations/" + id);
+}
+
+export async function clearFinanceChat(id: string) {
+  await send("/api/assistant/conversations/" + id, { method: "DELETE" });
 }
 
 /** 两个看板接口共用同源会话与筛选编码，未指定月份时由服务端决定企业当月。 */

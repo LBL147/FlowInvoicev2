@@ -37,6 +37,17 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_employee ON auth_sessions(employee_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS finance_chats (
+    owner_id TEXT NOT NULL REFERENCES auth_accounts(employee_id),
+    chat_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    request_id TEXT,
+    title TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    turns_json TEXT NOT NULL,
+    PRIMARY KEY (owner_id, chat_id)
+);
 CREATE TABLE IF NOT EXISTS login_failures (
     login_key TEXT PRIMARY KEY,
     failures INTEGER NOT NULL,
@@ -186,6 +197,45 @@ class UserTransaction:
 
 class IdentityStorage(StorageProvider):
     """复用组织与会话 SQL，使 SQLite 和 PostgreSQL 的初始化、授权语义一致。"""
+
+    def list_chats(self, owner: str) -> list[dict]:
+        """只取目录字段，原问题序列留到打开时再取。"""
+        with self._identity_db() as execute:
+            rows = execute("""SELECT chat_id, scope, request_id, title, updated_at, revision
+                              FROM finance_chats WHERE owner_id = ? ORDER BY updated_at DESC""", (owner,))
+            return [dict(row) for row in rows.fetchall()]
+
+    def get_chat(self, owner: str, chat_id: str) -> dict | None:
+        with self._identity_db() as execute:
+            row = execute("""SELECT chat_id, scope, request_id, revision, turns_json
+                             FROM finance_chats WHERE owner_id = ? AND chat_id = ?""", (owner, chat_id)).fetchone()
+        if row:
+            chat = dict(row)
+            chat["turns"] = json.loads(chat.pop("turns_json"))
+            return chat
+        return None
+
+    def save_chat(self, owner: str, chat: dict) -> bool:
+        """首次由服务端生成编号。续问仅更新同账号同版本，不允许插回已清空的会话。"""
+        turns = chat["turns"]
+        payload = json.dumps(turns, ensure_ascii=False)
+        updated = turns[-1]["asked_at"]
+        with self._identity_db() as execute:
+            if not chat["revision"]:
+                execute("""INSERT INTO finance_chats
+                           (owner_id, chat_id, scope, request_id, title, updated_at, revision, turns_json)
+                           VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
+                        (owner, chat["chat_id"], chat["scope"], chat["request_id"],
+                         turns[0]["question"][:32], updated, payload))
+                return True
+            return execute("""UPDATE finance_chats SET turns_json = ?, updated_at = ?, revision = revision + 1
+                              WHERE owner_id = ? AND chat_id = ? AND revision = ?""",
+                           (payload, updated, owner, chat["chat_id"], chat["revision"])).rowcount == 1
+
+    def clear_chat(self, owner: str, chat_id: str) -> bool:
+        with self._identity_db() as execute:
+            return execute("DELETE FROM finance_chats WHERE owner_id = ? AND chat_id = ?",
+                           (owner, chat_id)).rowcount == 1
 
     def query_audit(self, filters: dict, limit: int, offset: int) -> tuple[int, list[dict]]:
         """查询只读，不为查看日志再写一条日志。"""

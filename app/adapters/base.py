@@ -67,6 +67,22 @@ class EmailProvider(ABC):
 class StorageProvider(ABC):
     """请求与单据持久化（请求状态 / 事前申请 / 消息 / 邮件）"""
 
+    @abstractmethod
+    def list_chats(self, owner: str) -> list[dict]:
+        """读取本人会话目录，业务层还需按实时范围过滤。"""
+
+    @abstractmethod
+    def get_chat(self, owner: str, chat_id: str) -> dict | None:
+        """读取本账号的查询条件，不跨账号查找。"""
+
+    @abstractmethod
+    def save_chat(self, owner: str, chat: dict) -> bool:
+        """仅在版本未变时保存，防止迟到响应覆盖或复活已清空的对话。"""
+
+    @abstractmethod
+    def clear_chat(self, owner: str, chat_id: str) -> bool:
+        """清空本人指定会话。"""
+
     # ---- 报销请求 ----
     @abstractmethod
     def upsert_request(

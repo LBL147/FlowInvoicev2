@@ -383,6 +383,21 @@ export interface RequestSummary extends RequestAccessFields {
   updated_at: string;
 }
 
+export type FinanceScope = "company" | "mine" | "todo" | "request";
+
+export interface FinanceChat {
+  chat_id: string;
+  scope: FinanceScope;
+  request_id: string | null;
+  revision: number;
+}
+
+export interface FinanceTurn {
+  question: string;
+  asked_at: string;
+  reply: AssistantReply;
+}
+
 export interface AssistantReply {
   answer: string;
   mode: "rules" | "llm";

@@ -1,16 +1,16 @@
-"""单据与财务只读助手。每次提问重新鉴权、取数，问答不落库。"""
-import re
+"""只读助手。财务会话只留本人查询条件，不保存答案、证据或模型输入。"""
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.adapters.llm import LlmUnavailableError
-from app.api.auth import CurrentUser, check_business_session, require_permission
+from app.api.auth import SESSION_COOKIE, CurrentUser, check_business_session, require_permission
 from app.api.service import _live_state, visible_detail
 from app.shared.assistant import Explanation, explain
-from app.shared.finance_chat import company_report, question_month, risk_analysis, scoped_report
+from app.shared.finance_chat import SCOPE_PERMISSIONS, TURN_LIMIT, answer_turn, resolve_turn
 
 router = APIRouter(prefix="/api/assistant", tags=["财务助手"], dependencies=[Depends(check_business_session)])
 
@@ -51,7 +51,9 @@ class FinanceAsk(BaseModel):
     """范围必须显式选择，不能通过问句切换到更高权限。"""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=240)
-    scope: Literal["company", "mine", "todo", "request"]
+    scope: Literal["company", "mine", "todo", "request"] | None = None
+    chat_id: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+    revision: int | None = Field(None, ge=1)
     request_id: str | None = Field(None, min_length=1, max_length=100)
     month: str | None = Field(None, pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")
     online: bool = False
@@ -63,39 +65,84 @@ def capabilities(request: Request, user: CurrentUser):
     return {"online": bool(getattr(request.app.state, "assistant_tool", None))}
 
 
+def load_chat(container, user, chat_id):
+    """账号隔离在查询条件中完成。对本人旧会话仍须按当前权限重新授权。"""
+    chat = container.storage.get_chat(user.employee_id, chat_id)
+    if not chat:
+        raise HTTPException(404, "对话不存在")
+    return chat
+
+
+def authorized_data(container, user, chat):
+    """单据读取按原单投影，汇总读取只在范围授权后进行。"""
+    if chat["scope"] == "request":
+        return [], visible_detail(container, chat["request_id"], user)
+    require_permission(user, SCOPE_PERMISSIONS[chat["scope"]])
+    return [_live_state(container, row["request_id"], row) for row in container.storage.dashboard_states()], None
+
+
+@router.get("/conversations")
+def conversations(request: Request, user: CurrentUser):
+    """目录的标题、单号也受保护，不能仅在点开时鉴权。"""
+    container = request.app.state.container
+    visible = []
+    for row in container.storage.list_chats(user.employee_id):
+        if row["scope"] == "request":
+            if not container.access.get_visible_request(
+                user, row["request_id"], resolve=lambda state: _live_state(container, state["request_id"], state),
+            ):
+                continue
+        elif SCOPE_PERMISSIONS[row["scope"]] not in user.permissions:
+            continue
+        visible.append(row)
+    return visible
+
+
+@router.get("/conversations/{chat_id}")
+def conversation(chat_id: str, request: Request, user: CurrentUser):
+    """回看按原账期重算，复用一份实时数据，不重放在线调用。"""
+    container = request.app.state.container
+    chat = load_chat(container, user, chat_id)
+    states, detail = authorized_data(container, user, chat)
+    turns = []
+    for turn in chat["turns"]:
+        reply = answer_turn(chat, turn, user, states, detail, container.policies, container.policy_rag)
+        turns.append({"question": turn["question"], "asked_at": turn["asked_at"], "reply": reply.result()})
+    return {**chat, "month": chat["turns"][-1]["month"], "turns": turns}
+
+
+@router.delete("/conversations/{chat_id}", status_code=204)
+def clear_conversation(chat_id: str, request: Request, user: CurrentUser) -> None:
+    """只清除本人的单个对话，不返回旧内容。"""
+    if not request.app.state.container.storage.clear_chat(user.employee_id, chat_id):
+        raise HTTPException(404, "对话不存在")
+
+
 def finance_facts(body, container, user):
-    """先验证身份并生成离线答案，外部模型不参与权限、计算或执行。"""
-    q = body.question
-    if body.scope == "request":
-        if not body.request_id:
-            raise HTTPException(422, "请选择一张报销单")
-        data = visible_detail(container, body.request_id, user)
-        if re.search("异常|风险|补正|需要核对|超标原因", q):
-            return risk_analysis(data, container.policies, container.policy_rag)
-        return explain(data, q, None, container.policies, container.policy_rag)
-    if body.request_id:
-        raise HTTPException(422, "仅在单据模式下传入单号")
-    require_permission(user, {"company": "dashboard.overview", "mine": "requests.own",
-                              "todo": "requests.assigned"}[body.scope])
-    if re.search("帮我批准|代我批准|执行付款|帮我付款|删除|密码|密钥", q):
-        return Explanation("", ["助手只读，无法代为审批、付款或修改数据"])
-    if re.search("部门|排行|季度|去年|上周|本周|今年|年度|全年|退回|作废|明细|原件", q):
-        return Explanation("", ["当前支持月度付款、在审与待付汇总。请在业务页面查看其他维度"])
-    if not re.search("审批|批注|付款|已付|待付|未付|没付|到账|打款|报销|在审|待办|报告|月报|支出|费用|风险|异常|超标|环比|分类|占比|财务", q):
-        return Explanation("", ["请询问报销金额、待办、月报或风险。要查某一笔，请先选择单据"])
-    if body.scope != "company" and re.search("全公司|公司|所有员工", q):
-        return Explanation("", ["当前范围不包含公司汇总"])
-    month = question_month(q, body.month)
-    states = (_live_state(container, row["request_id"], row) for row in container.storage.dashboard_states())
-    if body.scope == "company":
-        return company_report(states, user, month, q)
-    return scoped_report(states, user, month, q, body.scope == "mine")
+    """续问只接受服务端会话中的范围及单号，避免把一张单的追问带到另一张单。"""
+    if body.chat_id:
+        chat = load_chat(container, user, body.chat_id)
+        if ((body.scope and body.scope != chat["scope"]) or
+                (body.request_id and body.request_id != chat["request_id"])):
+            raise HTTPException(422, "切换范围或单据请新建对话")
+        if body.revision is not None and body.revision != chat["revision"]:
+            raise HTTPException(409, "对话已更新，请重新打开")
+    else:
+        if not body.scope or body.revision is not None:
+            raise HTTPException(422, "新对话请指定查询范围")
+        if (body.scope == "request") != bool(body.request_id):
+            raise HTTPException(422, "请仅在单据模式下指定一张报销单")
+        chat = {"chat_id": uuid4().hex, "scope": body.scope, "request_id": body.request_id,
+                "revision": 0, "turns": []}
+    states, detail = authorized_data(container, user, chat)
+    turn = resolve_turn(chat["scope"], body.question, body.month, chat["turns"])
+    reply = answer_turn(chat, turn, user, states, detail, container.policies, container.policy_rag)
+    chat["turns"] = [*chat["turns"], turn][-TURN_LIMIT:]
+    return chat, reply
 
 
-@router.post("/finance")
-async def finance(body: FinanceAsk, request: Request, user: CurrentUser):
+async def analyze(body, request, scope, reply: Explanation):
     """可选在线分析，仅提交服务端汇总的事实和通用核对建议。"""
-    reply = await run_in_threadpool(finance_facts, body, request.app.state.container, user)
     result = reply.result()
     if not body.online or not reply.topic:
         return result
@@ -111,9 +158,29 @@ async def finance(body: FinanceAsk, request: Request, user: CurrentUser):
         "todo": ["请在审批中心查看待办明细", "处理前请核对票据与制度依据"],
     }
     try:
-        answer = await tool.analyze_finance(reply.topic, reply.parts, actions[body.scope])
+        answer = await tool.analyze_finance(reply.topic, reply.parts, actions[scope])
     except LlmUnavailableError as exc:
         result["fallback_reason"] = str(exc)
     else:
         result.update(mode="llm", answer=answer)
     return result
+
+
+@router.post("/finance")
+async def finance(body: FinanceAsk, request: Request, user: CurrentUser):
+    """模型等待期间可能发生清空、撤权或注销，返回前再次核验。"""
+    container = request.app.state.container
+    chat, reply = await run_in_threadpool(finance_facts, body, container, user)
+    result = await analyze(body, request, chat["scope"], reply)
+    identity = await run_in_threadpool(container.access.get_identity, request.cookies[SESSION_COOKIE])
+    if not identity:
+        raise HTTPException(401, "请重新登录")
+    if identity["permissions"] != user.permissions:
+        raise HTTPException(403, "权限已变更，请重新打开对话")
+    if chat["scope"] == "request" and body.online:
+        await run_in_threadpool(visible_detail, container, chat["request_id"], user)
+    if not await run_in_threadpool(container.storage.save_chat, user.employee_id, chat):
+        raise HTTPException(409, "对话已更新或清空，请重新打开")
+    turn = chat["turns"][-1]
+    return {**result, "chat_id": chat["chat_id"], "revision": chat["revision"] + 1,
+            "month": turn["month"], "asked_at": turn["asked_at"]}

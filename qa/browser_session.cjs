@@ -23,6 +23,9 @@ if (users) assert.ok(process.env.PYTHON_DOTENV_DISABLED === "1" && !process.argv
 const reports = process.argv.includes("--reports");
 if (reports) assert.ok(!users && !rehearsal && !assistant && process.env.PYTHON_DOTENV_DISABLED === "1");
 const dashboard = rehearsal || reports || process.argv.includes("--dashboard");
+const chat = process.argv.includes("--chat");
+if (chat) assert.ok(!users && !dashboard && !assistant && !process.argv.includes("--online")
+  && process.env.PYTHON_DOTENV_DISABLED === "1");
 if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && process.env.PYTHON_DOTENV_DISABLED === "1");
 const narrow = dashboard && process.argv.includes("--narrow");
 const wide = dashboard && process.argv.includes("--wide");
@@ -42,13 +45,13 @@ async function ready(child, url, expected) {
   throw Error("启动超时");
 }
 
-async function verify(browser, directory, output, restart) {
+async function verify(browser, directory, output, restart, adminPassword) {
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8"));
   // 作用：从登录开始固定主案例尺寸，窄屏同时验证系统减少动效偏好。
   const viewport = narrow ? { width: 390, height: 844 } : wide ? { width: 1920, height: 1080 } : { width: 1366, height: 768 };
   let context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
     ...(rehearsal ? { serviceWorkers: "block", recordVideo: { dir: output, size: viewport } } : {}) });
-  if (rehearsal) await context.route("**/*", route =>
+  if (rehearsal || chat) await context.route("**/*", route =>
     new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   let page = await context.newPage();
   page.setDefaultTimeout(9000);
@@ -217,12 +220,12 @@ async function verify(browser, directory, output, restart) {
     await page.locator(".decision").getByRole("button", { name: "关闭详情" }).click();
     await page.getByRole("dialog").waitFor({ state: "hidden" });
   };
-  if (dashboard || assistant || process.argv.includes("--workbench") || process.argv.includes("--detail")) {
-    const script = dashboard ? "./browser_dashboard.cjs" : assistant ? "./browser_assistant.cjs"
+  if (chat || dashboard || assistant || process.argv.includes("--workbench") || process.argv.includes("--detail")) {
+    const script = chat ? "./browser_chat.cjs" : dashboard ? "./browser_dashboard.cjs" : assistant ? "./browser_assistant.cjs"
       : process.argv.includes("--detail") ? "./browser_detail.cjs" : "./browser_workbench.cjs";
     await require(script)({
       online, output, base, browser, password, show, reports,
-      closeResult, restart,
+      closeResult, restart, adminPassword,
       page, context, directory, manifest, results, login, logout, employee, menu, text, button,
       checkStatus, shot, passed, get, submit, selectAdvance, stage: (name) => { step = name; },
     });
@@ -880,24 +883,24 @@ async function main() {
     await new Promise((resolve, reject) => probe.once("error", reject).listen(port, "127.0.0.1", resolve));
     probe.close();
   }
-  const name = (reports ? "s16-09-" : delivery ? "s16-07-" : organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
+  const name = (chat ? "s16-11-" : reports ? "s16-09-" : delivery ? "s16-07-" : organization ? "s16-org-" : users ? "s16-users-" : rehearsal ? "s14-show-" : "s13-browser-") + randomBytes(5).toString("hex");
   const seed = ["-m", "scripts.seed_demo"];
   // 作用：只通过 stdin 传入进程内随机口令，禁止输出请求正文、Cookie 和请求头。
   const created = spawnSync(python, upgrade ? ["-m", "qa.delivery_upgrade", "paid", name] :
-    [...seed, "--batch", name, "--with-accounts", ...(dashboard ? ["--with-dashboard"] : [])],
+    [...seed, "--batch", name, "--with-accounts", ...(dashboard || chat ? ["--with-dashboard"] : [])],
     { env, windowsHide: true, input: password + "\n" });
   assert.equal(created.status, 0);
   const root = ".flowinvoice/batches";
   const batches = fs.readdirSync(root).filter((dir) => dir.endsWith("-" + name));
   assert.equal(batches.length, 1);
   const batch = batches[0];
-  const evidence = path.resolve(reports ? "output/playwright/s16-09" : delivery ? "output/playwright/s16-07" : audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
+  const evidence = path.resolve(chat ? "output/playwright/s16-11" : reports ? "output/playwright/s16-09" : delivery ? "output/playwright/s16-07" : audit ? "output/playwright/s16-06" : organization ? "output/playwright/s16-05" : users ? "output/playwright/s16-04" : rehearsal ? "output/playwright/s14" : "output/playwright/s13");
   fs.mkdirSync(evidence, { recursive: true });
   const output = path.join(evidence, batch);
   fs.mkdirSync(output); // 作用：同名证据目录必须拒绝覆盖。
   console.log(batch);
   const adminPassword = randomBytes(24).toString("hex");
-  if (users) {
+  if (users || chat) {
     // 作用：复用首位管理员初始化服务，仅在刚创建的批次中从匿名管道传入口令。
     const setup = spawnSync(python, ["-c", [
       "import sys",
@@ -944,13 +947,13 @@ async function main() {
     await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
     await ready(web, base + "/api/auth/me", 401);
     browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
-      args: rehearsal || users || reports ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+      args: rehearsal || users || reports || chat ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
     if (audit && dashboard) await verify(browser, path.resolve(root, batch), output, restart);
     if (users) return await require("./browser_users.cjs")({
       browser, base, output, restart, adminPassword, organization, audit, password, delivery, upgrade, directory: path.resolve(root, batch),
       step: value => { step = value; },
     });
-    await verify(browser, path.resolve(root, batch), output, restart);
+    await verify(browser, path.resolve(root, batch), output, restart, chat ? adminPassword : undefined);
   } finally {
     // 作用：Windows 的 npm.cmd 启动子进程，结束本次创建的开发服务及其 Vite 子进程。
     if (dev && web.exitCode === null) spawnSync("taskkill", ["/PID", String(web.pid), "/T", "/F"], options);
@@ -963,6 +966,6 @@ async function main() {
 main().catch((error) => {
   if (rehearsal) console.error(error.message.match(/net::ERR_[A-Z_]+/)?.[0] ?? "S14");
   // 作用：浏览器原始异常可能包含表单值，只输出失败阶段与代码位置。
-  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(audit|organization|users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
+  console.error(step, error.name, error.stack.split("\n").filter((line) => /browser_(chat|audit|organization|users|session|workbench|detail|assistant|dashboard|rehearsal)\.cjs/.test(line)));
   process.exitCode = 1;
 });

@@ -1315,3 +1315,106 @@ def test_s15_finance_online(client, server, monkeypatch):
     body["question"] = "帮我批准报销"
     assert "只读" in client.post(url, headers=headers, json=body).json()["answer"]
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("scope,employee", [("mine", "1001"), ("company", "3001")])
+def test_chat_months_and_replay(client, server, monkeypatch, scope, employee):
+    """跨年、分差与重查。第二次查询后改变第一月台账，差额和历史都必须重算。"""
+    headers = sign_in(client, server, employee)
+    storage = client.app.state.container.storage
+    rows = [
+        dict(request_id=str(i), invoice_input={"employee_id": owner}, total_amount=value,
+             process_status="paid", payment={"time": stamp})
+        for i, (owner, value, stamp) in enumerate([
+            ("1001", "20.05", "2025-12-31T16:00:00Z"), ("1001", "35.10", "2025-12-31T15:59:59Z"),
+            ("1002", "8.12", "2026-01-01T00:00:00+08:00"),
+        ])
+    ]
+    monkeypatch.setattr(storage, "dashboard_states", lambda: rows)
+    url = "/api/assistant/finance"
+    first = client.post(url, headers=headers, json={"scope": scope, "question": "请问2026年1月已付多少"}).json()
+    assert first["facts"][0]["value"] == ("20.05 元" if scope == "mine" else "28.17 元")
+    chat = first["chat_id"]
+    second = client.post(url, headers=headers, json={"chat_id": chat, "question": "那2025年12月呢"}).json()
+    assert second["month"] == "2025-12" and second["facts"][0]["value"] == "35.10 元"
+    rows[0]["total_amount"] = "21.06"
+    third = client.post(url, headers=headers, json={"chat_id": chat, "question": "差多少"}).json()
+    values = ["35.10 元", "21.06 元", "-14.04 元"] if scope == "mine" else ["35.10 元", "29.18 元", "-5.92 元"]
+    assert [f["value"] for f in third["facts"]] == values
+    saved = client.get("/api/assistant/conversations/" + chat).raise_for_status().json()
+    assert saved["turns"][0]["reply"]["facts"][0]["value"] == values[1]
+    assert saved["turns"][2]["reply"]["facts"] == third["facts"]
+    assert "35.10" not in str(storage.get_chat(employee, chat))
+    pending = client.post(url, headers=headers, json={"chat_id": chat, "question": "那待付呢"}).json()
+    assert pending["month"] == "2025-12" and "待付" in pending["answer"]
+    assert "当前状态" in client.post(url, headers=headers, json={"chat_id": chat, "question": "差多少"}).json()["answer"]
+
+
+def test_chat_owner_scope_and_clear(client, server):
+    """不同登录、不同单据不可混用，清空后并发的迟到结果无法复活会话。"""
+    url = "/api/assistant/finance"
+    history = "/api/assistant/conversations"
+    assert client.get(history).status_code == 401
+    owner = sign_in(client, server, "1001")
+    rid = server[2]["history_request_id"]
+    body = dict(scope="request", request_id=rid, question="入审金额")
+    first = client.post(url, json=body, headers=owner).raise_for_status().json()
+    chat = first["chat_id"]
+    path = history + "/" + chat
+    follow = dict(chat_id=chat, question="怎么算？", revision=1)
+    for change in (dict(scope="mine"), dict(request_id="other"), dict(facts=[]), dict(metric="paid")):
+        assert client.post(url, json={**follow, **change}, headers=owner).status_code == 422
+    assert client.post(url, json=follow, headers=owner).json()["facts"] == first["facts"]
+    assert client.post(url, json=follow, headers=owner).status_code == 409
+    assert client.delete(path).status_code == 403
+    other = sign_in(client, server, "1002")
+    assert chat not in client.get(history).text
+    assert client.get(path).status_code == client.delete(path, headers=other).status_code == 404
+    assert client.post(url, json=follow, headers=other).status_code == 404
+    owner = sign_in(client, server, "1001")
+    assert chat in client.get(history).text and client.get(path).json()["request_id"] == rid
+    for action in ("请代我审批通过", "帮我付款", "执行转账"):
+        result = client.post(url, json={"chat_id": chat, "question": action}, headers=owner).json()
+        assert "只读" in result["answer"] and result["mode"] == "rules" and not result["facts"]
+    storage = client.app.state.container.storage
+    stale = storage.get_chat("1001", chat)
+    assert client.delete(path, headers=owner).status_code == 204
+    assert not storage.save_chat("1001", stale) and client.get(path).status_code == 404
+    assert chat not in client.get(history).text
+
+
+def test_chat_revoked_during_model_and_timeout(client, server, monkeypatch):
+    """模型只可见受控事实。模拟超时及等待期间撤权，禁止返回答案、标题或新增历史。"""
+    from app.adapters.llm import LLMClient
+    from app.tools.llm_tool import LlmTool
+
+    storage = client.app.state.container.storage
+    headers = sign_in(client, server, "1002")
+    url = "/api/assistant/finance"
+    history = "/api/assistant/conversations"
+    fake = LLMClient(api_key="test-only")
+    monkeypatch.setitem(client.app.state._state, "assistant_tool", LlmTool(fake))
+    revoked = False
+
+    async def completion(prompt, payload, stats):
+        assert "私有提问" not in payload
+        if revoked:
+            with storage.user_transaction(write=True) as tx:
+                tx.change_role("1002", "employee", False)
+        raise TimeoutError
+
+    monkeypatch.setattr(fake, "assistant_completion", completion)
+    body = dict(scope="mine", question="本月已付多少 私有提问", online=True)
+    result = client.post(url, json=body, headers=headers).raise_for_status().json()
+    assert result["mode"] == "rules" and result["fallback_reason"] == "模型超时"
+    body.update(chat_id=result["chat_id"], question="那上月呢")
+    revoked = True
+    try:
+        assert client.post(url, json=body, headers=headers).status_code == 403
+        assert result["chat_id"] not in client.get(history).text
+        assert client.get(history + "/" + result["chat_id"]).status_code == 403
+        assert client.post(url, json=body, headers=headers).status_code == 403
+        assert storage.get_chat("1002", result["chat_id"])["revision"] == 1
+    finally:
+        with storage.user_transaction(write=True) as tx:
+            tx.change_role("1002", "employee", True)

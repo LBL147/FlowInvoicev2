@@ -1,6 +1,8 @@
 .fc { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 20px; align-items: start; color: #16324b; }
 .fc-controls, .fc-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; background: white; border: 1px solid #dce6ed; border-radius: 14px; padding: 22px; box-shadow: 0 6px 20px #213e5607; }
 .fc h2 { font-size: 18px; margin: 0; }
+.fc-history { display: grid; gap: 3px; padding: 4px 0; white-space: normal; overflow-wrap: anywhere; }
+.fc-history small { color: #52687b; font-weight: 400; font-variant-numeric: tabular-nums; }
 .fc small, .fc-intro p, .fc-source, .fc-meta, .fc dt { color: #52687b; line-height: 1.7; }
 .fc small, .fc-meta, .fc-source { font-size: 12px; }
 .fc-mode { border-top: 1px solid #e0e9ef; padding-top: 16px; display: flex; align-items: center; justify-content: space-between; }
