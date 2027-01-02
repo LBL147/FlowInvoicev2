@@ -1,0 +1,93 @@
+{
+  "paid_previous_current": ["260.00", "2260.00"],
+  "four": {
+    "accepted": [[1, "火车票", 528.50], [2, "机票", 1021.50], [3, "酒店发票", 450]],
+    "rejected": [[4, 260, "H01", "duplicate_invoice"]],
+    "amount": 2000,
+    "risks": [
+      {"rule_id": "T01", "upload_index": 3, "action": "comment_required", "observed": "450.00", "limit": "300.00", "difference": "150.00"},
+      {"rule_id": "BUD01", "action": "comment_required", "reserved_amount": "0.00", "current_amount": "2000.00", "observed": "2000.00", "limit": "1800.00", "difference": "200.00"},
+      {"rule_id": "T02", "upload_index": 1, "action": "passed", "observed": "二等座", "limit": "二等座"}
+    ],
+    "chain": ["2001", "4001"],
+    "steps": [
+      ["1001", "submit", "in_review", "review", [0, 1800], "0.00", "2260.00", ["partial/1001", "review/2001"], 0, 0],
+      ["2001", "approve", "in_review", "leader_decision", [0, 1800], "0.00", "2260.00", ["partial/1001", "review/2001", "leader/4001"], 1, 0],
+      ["4001", "approve", "approved", "done", [2000, -200], "2000.00", "2260.00", ["partial/1001", "review/2001", "leader/4001", "finance/3001"], 1, 0],
+      ["3001", "pay", "paid", "done", [2000, -200], "0.00", "4260.00", ["partial/1001", "review/2001", "leader/4001", "finance/3001", "paid/1001"], 1, 1]
+    ]
+  },
+  "single": {
+    "accepted": [[1, "火车票", 500]],
+    "rejected": [],
+    "amount": 500,
+    "risks": [
+      {"rule_id": "T02", "upload_index": 1, "action": "passed", "observed": "二等座", "limit": "二等座"},
+      {"rule_id": "BUD01", "action": "passed", "reserved_amount": "0.00", "current_amount": "500.00", "observed": "500.00", "limit": "800.00", "difference": "0.00"}
+    ],
+    "chain": ["2003"],
+    "steps": [
+      ["1002", "submit", "in_review", "review", [0, 800], "0.00", "4260.00", ["review/2003"], 0, 0],
+      ["2003", "approve", "approved", "done", [500, 300], "500.00", "4260.00", ["review/2003", "finance/3001", "inform/4001"], 0, 0],
+      ["3001", "pay", "paid", "done", [500, 300], "0.00", "4760.00", ["review/2003", "finance/3001", "inform/4001", "paid/1002"], 0, 1]
+    ]
+  },
+  "direct": {
+    "accepted": [[1, "火车票", 112]],
+    "rejected": [],
+    "amount": 112,
+    "risks": [
+      {"rule_id": "T02", "upload_index": 1, "action": "passed", "observed": "二等座", "limit": "二等座"},
+      {"rule_id": "BUD01", "action": "not_applicable"}
+    ],
+    "chain": ["2001"],
+    "steps": [
+      ["1001", "submit", "in_review", "review", null, "0.00", "4760.00", ["review/2001"], 0, 0],
+      ["2001", "approve", "approved", "done", null, "112.00", "4760.00", ["review/2001", "finance/3001", "inform/4001"], 0, 0],
+      ["3001", "pay", "paid", "done", null, "0.00", "4872.00", ["review/2001", "finance/3001", "inform/4001", "paid/1001"], 0, 1]
+    ]
+  },
+  "rejected": {
+    "accepted": [],
+    "rejected": [[1, 260, "H01", "duplicate_invoice"], [2, 260, "H01", "duplicate_invoice"]],
+    "amount": null,
+    "risks": [],
+    "chain": [],
+    "steps": [
+      ["1002", "submit", "returned", "", null, "0.00", "4872.00", ["return/1002"], 0, 0]
+    ],
+    "return_reason": "batch_rejected"
+  },
+  "resubmit": [
+    {
+      "accepted": [[1, "火车票", 400]],
+      "rejected": [],
+      "amount": 400,
+      "risks": [
+        {"rule_id": "BUD01", "action": "comment_required", "reserved_amount": "500.00", "current_amount": "400.00", "observed": "900.00", "limit": "800.00", "difference": "100.00"},
+        {"rule_id": "T02", "upload_index": 1, "action": "passed", "observed": "二等座", "limit": "二等座"}
+      ],
+      "chain": ["2003"],
+      "steps": [
+        ["1002", "submit", "in_review", "review", [500, 300], "0.00", "4872.00", ["review/2003"], 0, 0],
+        ["2003", "return", "returned", "done", [500, 300], "0.00", "4872.00", ["review/2003", "return/1002"], 0, 0]
+      ],
+      "return_reason": "reviewer_returned"
+    },
+    {
+      "accepted": [[1, "火车票", 400]],
+      "rejected": [],
+      "amount": 400,
+      "risks": [
+        {"rule_id": "BUD01", "action": "comment_required", "reserved_amount": "500.00", "current_amount": "400.00", "observed": "900.00", "limit": "800.00", "difference": "100.00"},
+        {"rule_id": "T02", "upload_index": 1, "action": "passed", "observed": "二等座", "limit": "二等座"}
+      ],
+      "chain": ["2003"],
+      "steps": [
+        ["1002", "submit", "in_review", "review", [500, 300], "0.00", "4872.00", ["review/2003"], 0, 0],
+        ["2003", "approve", "approved", "done", [900, -100], "400.00", "4872.00", ["review/2003", "finance/3001", "inform/4001"], 0, 0],
+        ["3001", "pay", "paid", "done", [900, -100], "0.00", "5272.00", ["review/2003", "finance/3001", "inform/4001", "paid/1002"], 0, 1]
+      ]
+    }
+  ]
+}
