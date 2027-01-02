@@ -42,10 +42,17 @@ def test_history_and_permissions(directory):
         assert getattr(user, method)(URL + "/" + action, json={}).status_code == 403
         assert getattr(admin, method)(URL + "/" + action, json={}, headers={"X-CSRF-Token": ""}).status_code == 403
     marker = secrets.token_hex(20)
+    # 业务：只有独立装配的客户端表示模型已配置，通用密钥不能开启原图。
+    db = app.state.container.storage
     with patch("app.core.config.LLM_API_KEY", marker):
+        assert not admin.get(URL).json()["model_configured"]
+    call = db.reserve_model_call("tools", 1, mode="assist")
+    with patch.object(app.state, "review_client", marker, create=True):
         publish_and_restore(admin)
         response = admin.get(URL)
         assert response.json()["model_configured"] and marker not in response.text
+        assert response.json()["model_usage"] == dict(calls=1, limit=100, tokens=None, unknown_calls=1)
+        assert call not in response.text and user.get(URL).status_code == 403
         assert not any(s in response.text for s in ("LLM", "password", "api_key", "company_name"))
     current, previous, initial = response.json()["history"]
     assert current["restored_from"] == initial["version"] == BASE and current["version"] == "travel-v3"

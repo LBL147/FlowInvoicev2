@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS model_usage (
     call_id TEXT PRIMARY KEY,
     started_at BIGINT NOT NULL,
     channel TEXT NOT NULL,
+    run_id TEXT, round_no INTEGER, mode TEXT,
     outcome TEXT NOT NULL,
     elapsed_ms BIGINT,
     prompt_tokens BIGINT, completion_tokens BIGINT, total_tokens BIGINT
@@ -277,18 +278,22 @@ def _usage_window(now: int) -> tuple[int, int]:
 class IdentityStorage(StorageProvider):
     """复用组织与会话 SQL，使 SQLite 和 PostgreSQL 的初始化、授权语义一致。"""
 
-    def reserve_model_call(self, channel: str, limit: int) -> str | None:
+    def reserve_model_call(self, channel: str, limit: int, *, run_id: str | None = None,
+                           round_no: int = 1, mode: str = "assistant", shadow_limit: int = 0) -> str | None:
         """事务内先占一个调用名额，避免多个服务进程同时突破日限额。"""
         with self._identity_db(write=True) as execute:
             now = int(time())
             # 业务：按 UTC+8 零点切日，超时、失败和中断都可能已计费，不退还名额。
-            used = execute("SELECT COUNT(*) AS calls FROM model_usage WHERE started_at >= ? AND started_at < ?",
-                           _usage_window(now)).fetchone()["calls"]
-            if used >= limit:
+            used = execute("""SELECT COUNT(*) AS calls, COUNT(CASE WHEN mode='shadow' THEN 1 END) AS shadows
+                              FROM model_usage WHERE started_at >= ? AND started_at < ?""",
+                           _usage_window(now)).fetchone()
+            # 业务：影子请求同时占用两种额度，不能抢走全局最后一个名额。
+            if used["calls"] >= limit or (mode == "shadow" and (
+                    used["shadows"] >= shadow_limit or used["calls"] >= limit - 1)):
                 return None
             key = uuid4().hex
-            execute("INSERT INTO model_usage(call_id, started_at, channel, outcome) VALUES (?, ?, ?, 'pending')",
-                    (key, now, channel))
+            execute("""INSERT INTO model_usage(call_id, started_at, channel, outcome, run_id, round_no, mode)
+                       VALUES (?, ?, ?, 'pending', ?, ?, ?)""", (key, now, channel, run_id or key, round_no, mode))
             return key
 
     def finish_model_call(self, key: str, outcome: str, elapsed: int, stats: dict):
@@ -302,10 +307,14 @@ class IdentityStorage(StorageProvider):
     def model_usage_today(self) -> dict:
         """仅向管理员汇总今日占用和上游已返回的 token 数。"""
         with self._identity_db() as execute:
-            row = execute("""SELECT COUNT(*) AS calls, COALESCE(SUM(total_tokens), 0) AS tokens
+            row = execute("""SELECT COUNT(*) AS calls, SUM(total_tokens) AS tokens,
+                                    COUNT(*) - COUNT(total_tokens) AS unknown_calls
                              FROM model_usage WHERE started_at >= ? AND started_at < ?""",
                           _usage_window(int(time()))).fetchone()
-            return {"calls": row["calls"], "tokens": int(row["tokens"])}
+            # 业务：没有请求时为 0，全部缺报时未知，部分缺报时只累加已知值并标出缺报次数。
+            tokens = int(row["tokens"]) if row["tokens"] is not None else None
+            return {"calls": row["calls"], "tokens": tokens if row["calls"] else 0,
+                    "unknown_calls": row["unknown_calls"]}
 
     def deliver_message(self, request_id: str, to_role: str, title: str, content: str, *,
                         recipient: str, event: str, permission: str, step: str) -> bool:

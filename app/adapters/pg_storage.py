@@ -156,6 +156,9 @@ CREATE TABLE IF NOT EXISTS emails (
 );
 CREATE INDEX IF NOT EXISTS idx_emails_request ON emails (request_id);
 """ + AUTH_SCHEMA + """
+ALTER TABLE model_usage ADD COLUMN IF NOT EXISTS run_id TEXT;
+ALTER TABLE model_usage ADD COLUMN IF NOT EXISTS round_no INTEGER;
+ALTER TABLE model_usage ADD COLUMN IF NOT EXISTS mode TEXT;
 -- 业务：禁用时原子撤销所有会话，重新启用账号也不能复用旧凭据。
 CREATE OR REPLACE FUNCTION revoke_disabled_sessions() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

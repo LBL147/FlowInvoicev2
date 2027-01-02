@@ -5,7 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from app.adapters.llm import LLMClient, LlmUnavailableError
+from app.adapters.llm import LLMClient, LlmUnavailableError, ModelRun
 from app.shared.policies.errors import OcrFailedError
 from app.tools.ocr_tool import _normalize_date, _parse_amount
 
@@ -40,10 +40,6 @@ _AGENT_TOOLS = [
         },
     },
 ]
-_AGENT_MAX_TURNS = 4          # agent 回合上限：防模型无限要求调工具（烧钱/死循环）后降级
-_AGENT_RESULT_LIMIT = 8000    # 工具结果回填模型的内容上限（防超大文本撑爆上下文）
-
-
 
 # 作用：LLM 输出 key → 契约字段（模型偶发用中文标签当 key，需同时兼容英文 key 与中文标签）
 _FIELD_ALIAS = {
@@ -184,7 +180,7 @@ class LlmTool:
     #          工具都是只读查询（search_policy/lookup_employee），**判定类动作（验真/审批/钱）绝不交给 LLM 选**。
     # 降级：LLM 不可用 / 工具结果异常 / 超过轮次仍不停要工具 → 返回 None，调用方走既有确定性总结模板。
 
-    def agentic_summary(self, state: dict, handlers: dict) -> dict | None:
+    async def agentic_summary(self, state: dict, handlers: dict) -> dict | None:
         """#32 实战：LLM 自主调用绑定工具检索制度条款/组织信息，工具结果回填后产出审核总结
 
         handlers: {"search_policy": fn(query)->str, "lookup_employee": fn(id)->str}——真正执行函数（注入实现）
@@ -212,41 +208,33 @@ class LlmTool:
         tools = [_t for _t in _AGENT_TOOLS if _t["function"]["name"] in handlers]
         messages = [{"role": "user", "content": json.dumps(facts, ensure_ascii=False)}]
         research: list[dict] = []
-        for _ in range(_AGENT_MAX_TURNS):  # 轮次上限：防模型无限要求调用工具烧钱/死循环
-            try:
-                msg = self._client.complete_message(system, messages, tools=tools or None)
-            except LlmUnavailableError:
-                return None
-            calls = msg.get("tool_calls") or []
-            if not calls:
-                text = str(msg.get("content") or "").strip()
-                return {"summary": text, "research_notes": research} if text else None
-            messages.append({
-                "role": "assistant",
-                "content": msg.get("content") or "",
-                "tool_calls": calls,
-            })
-            for call in calls:
-                name = (call.get("function") or {}).get("name", "")
-                try:
-                    args = json.loads(call.get("function", {}).get("arguments") or "{}") or {}
-                except json.JSONDecodeError:
-                    args = {}
-                handler = handlers.get(name)
-                try:
-                    result = handler(**args) if handler else "工具未注册"
-                except Exception as exc:  # noqa: BLE001 —— 工具异常转文本回填模型，不打断 agent 回合
-                    result = f"工具执行失败: {type(exc).__name__}: {exc}"
-                result_text = str(result)
-                # 工具结果回填给模型的下一回合；留痕只存截断预览（防 state 被塞爆）
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call.get("id", ""),
-                    "content": result_text[:_AGENT_RESULT_LIMIT],
-                })
-                research.append({"tool": name, "args": args, "result": result_text[:200]})
-        return None  # 轮次耗尽仍未收尾 → 降级（调用方走确定性模板）
-
+        run = ModelRun()
+        try:
+            while True:
+                msg = await self._client.complete_message(system, messages, tools=tools or None, run=run)
+                run.remaining()
+                calls = msg.get("tool_calls") or []
+                if not calls:
+                    text = str(msg.get("content") or "").strip()
+                    return {"summary": text, "research_notes": research} if text else None
+                messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+                for call in calls:
+                    # 业务：同轮多个工具逐次扣减，最后一轮未收尾时不再执行工具。
+                    run.check_budget()
+                    function = call["function"]
+                    name = function["name"]
+                    args = json.loads(function.get("arguments") or "{}")
+                    run.tools += 1
+                    async with asyncio.timeout(run.remaining()):
+                        result = await asyncio.to_thread(handlers[name], **args)
+                    # 业务：超长结果不作为完整证据回填，直接用规则总结。
+                    if not isinstance(result, str) or len(result) > run.MAX_TOOL_CHARS:
+                        return None
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                    research.append({"tool": name, "args": args, "result": result[:200]})
+        except Exception:
+            # 作用：计量、传输或只读工具失败后停止调查，不把异常原文送回模型。
+            return None
 
     # ---------------- 业务分类 ----------------
 

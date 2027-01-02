@@ -62,13 +62,22 @@ module.exports = async function settings({
   await manage();
   const initial = await read(url);
   assert.deepEqual(Object.keys(initial).sort(), ["draft", "history", "model_configured", "model_usage"]);
-  assert.deepEqual(initial.model_usage, { calls: 0, limit: 100, tokens: 0 });
+  assert.deepEqual(initial.model_usage, { calls: 0, limit: 100, tokens: 0, unknown_calls: 0 });
   await page.getByText(/今日调用 0 \/ 100 次/).waitFor();
   assert.equal(initial.model_configured, false);
   assert.equal(initial.history[0].version, original);
   assert.deepEqual(initial.history[0].examples.map(x => Number(x.amount)), [1999.99, 2000, 2000.01]);
   await shot("04-yaml");
   passed("初始 YAML 与模型状态白名单");
+  // 只替换本页一次汇总响应，验证未知用量不显示为零，不写入演示库。
+  await page.route("**" + url, route => route.fulfill({ json: { ...initial,
+    model_usage: { calls: 1, limit: 100, tokens: null, unknown_calls: 1 } } }), { times: 1 });
+  await checkStatus(url, 200, () => button("刷新设置").click());
+  await page.getByText(/今日调用 1 \/ 100 次，其中 1 次用量未知/).waitFor();
+  assert.equal(await page.getByText(/已报告 0 个 token/).count(), 0);
+  await checkStatus(url, 200, () => button("刷新设置").click());
+  await page.getByText(/今日调用 0 \/ 100 次/).waitFor();
+  passed("未报告用量显示未知，刷新后恢复实际汇总");
   stage("无效时限与草稿");
   await button("新建草稿").press("Enter");
   for (const [key, value] of Object.entries({ approval_threshold: "1550.01", hotel_daily_limit: "420.25",

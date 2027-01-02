@@ -1,4 +1,5 @@
 """S16-14 离线运行保障。仅使用本次 pytest 的新建目录与模拟模型传输。"""
+import asyncio
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -8,7 +9,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from app.adapters.llm import LLMClient, LlmUnavailableError
+from app.adapters.llm import LLMClient, LlmUnavailableError, ModelRun
 from app.adapters.storage import SqliteStorage
 from scripts.backup import main, snapshot
 
@@ -20,7 +21,7 @@ def test_shared_daily_limit(tmp_path):
     with patch("app.adapters.auth_storage.time", return_value=57599), ThreadPoolExecutor(8) as pool:
         keys = list(pool.map(lambda db: db.reserve_model_call("assistant", 2), stores))
         assert len({key for key in keys if key}) == 2
-        assert SqliteStorage(path).model_usage_today() == {"calls": 2, "tokens": 0}
+        assert SqliteStorage(path).model_usage_today() == {"calls": 2, "tokens": None, "unknown_calls": 2}
     with patch("app.adapters.auth_storage.time", return_value=57600):
         assert stores[0].model_usage_today()["calls"] == 0
         assert stores[0].reserve_model_call("tools", 0) is None
@@ -41,17 +42,16 @@ def test_model_channels(tmp_path, monkeypatch):
                                          "usage": {"prompt_tokens": 6, "completion_tokens": 3, "total_tokens": 9}})
 
     monkeypatch.setattr("app.core.config.LLM_DAILY_CALLS", 2)
-    with httpx.Client(transport=httpx.MockTransport(reply)) as transport:
-        client = LLMClient(storage=storage, api_key="test-only", client=transport)
-        assert client.complete("private", "private") == {}
-        with pytest.raises(LlmUnavailableError, match="模型超时"):
-            client.complete_message("private", [])
-        with pytest.raises(LlmUnavailableError, match="额度已用尽"):
-            client.complete("private", "private")
-        with patch.object(storage, "reserve_model_call", side_effect=sqlite3.OperationalError("private")):
-            with pytest.raises(LlmUnavailableError, match="模型计量不可用"):
-                client.complete_message("private", [])
-    assert len(sent) == 2 and storage.model_usage_today() == {"calls": 2, "tokens": 9}
+    client = LLMClient(storage=storage, api_key="test-only", transport=httpx.MockTransport(reply))
+    assert client.complete("private", "private") == {}
+    with pytest.raises(LlmUnavailableError, match="模型超时"):
+        asyncio.run(client.complete_message("private", [], run=ModelRun()))
+    with pytest.raises(LlmUnavailableError, match="额度已用尽"):
+        client.complete("private", "private")
+    with patch.object(storage, "reserve_model_call", side_effect=sqlite3.OperationalError("private")):
+        with pytest.raises(LlmUnavailableError, match="模型计量不可用"):
+            asyncio.run(client.complete_message("private", [], run=ModelRun()))
+    assert len(sent) == 2 and storage.model_usage_today() == {"calls": 2, "tokens": 9, "unknown_calls": 1}
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT channel, outcome, total_tokens FROM model_usage ORDER BY channel").fetchall() == [
             ("completion", "success", 9), ("tools", "timeout", None)]

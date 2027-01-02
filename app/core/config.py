@@ -60,6 +60,8 @@ RAG_VECTOR_DSN = os.environ.get("FLOWINVOICE_RAG_VECTOR_DSN", "") or STORAGE_DSN
 LLM_API_KEY = os.environ.get("FLOWINVOICE_LLM_API_KEY", "")
 # 业务：每个业务库共享北京时间自然日额度，0 只允许本地规则。
 LLM_DAILY_CALLS = max(0, int(os.environ.get("FLOWINVOICE_LLM_DAILY_CALLS", "100")))
+# 业务：影子调查仅使用共享日额度中的一部分，单独设为 0 可暂停影子流量。
+LLM_SHADOW_DAILY_CALLS = max(0, int(os.environ.get("FLOWINVOICE_LLM_SHADOW_DAILY_CALLS", "20")))
 LLM_MODEL = os.environ.get("FLOWINVOICE_LLM_MODEL", "deepseek-v4-flash")
 LLM_BASE_URL = os.environ.get("FLOWINVOICE_LLM_BASE_URL", "https://api.deepseek.com")
 

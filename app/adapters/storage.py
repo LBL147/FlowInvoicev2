@@ -170,8 +170,13 @@ class SqliteStorage(IdentityStorage):
 
     @staticmethod
     def _migrate(conn) -> None:
-        """存量库加列（幂等）：老 invoices 表补识别闭环扩展列，兼容已落库的开发库"""
+        """幂等补齐发票与计量列，旧调用仍计入日限额，不猜测历史调查归属。"""
         try:
+            conn.execute("BEGIN IMMEDIATE")  # 作用：并发启动时先串行化查列和加列。
+            usage = {r["name"] for r in conn.execute("PRAGMA table_info(model_usage)")}
+            for name, typ in (("run_id", "TEXT"), ("round_no", "INTEGER"), ("mode", "TEXT")):
+                if name not in usage:
+                    conn.execute(f"ALTER TABLE model_usage ADD COLUMN {name} {typ}")
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(invoices)")}
             for name, typ in _EXTRA_INVOICE_COLUMNS.items():
                 if name not in cols:

@@ -61,5 +61,6 @@ docker compose -p "${PROJECT:?请设置独立项目名}" -f compose.server.yml c
 
 - 服务端默认使用 `deepseek-v4-flash`。登录后在财务助手或单据助手页面能看到开关。打开页面不扣费，开启在线分析后，支持的问题可能产生 API 费用。财务助手历史按账号保存，回看时复核权限。每日调用上限默认 100，按北京时间重置。
 - 金额、权限、规则与条款由服务端核对。财务助手发送受控的事实短句与候选建议，模型选择重点顺序和复核建议。单据助手可用模型组织已有事实。原始问句、姓名、原件和单号不发送给模型。模型不能审批、付款或改账。请以每条回复的「DeepSeek」或「规则回答」标志判断实际模式。
-- 未配置密钥、网络故障、超时或模型输出无效时仍可查阅本地结果。若需整场关闭模型，在项目根目录的私有 `.env` 中设置 `FLOWINVOICE_ASSISTANT_ONLINE=0` 并执行 `docker compose -p "${PROJECT:?请设置独立项目名}" -f compose.server.yml up -d --force-recreate`。更换密钥后同样重建容器，保留原账号口令和数据卷。
+- 审核与助手独立。审核默认 `FLOWINVOICE_REVIEW_MODE=rules`，仅当配置了密钥且 `FLOWINVOICE_REVIEW_BATCH` 精确匹配获准的服务器批次时，才装配 `shadow`（影子）或 `assist`（辅助）客户端。S17 任务 02 尚未接入提交后的调查，报销图继续按规则处理。影子请求也计入全局日限额，另受 `FLOWINVOICE_LLM_SHADOW_DAILY_CALLS` 限制（默认 20），不能使用全局最后一次额度。
+- 未配置密钥、网络故障、超时或模型输出无效时仍可查阅本地结果。若需整场关闭模型，在项目根目录的私有 `.env` 中设置 `FLOWINVOICE_ASSISTANT_ONLINE=0`、`FLOWINVOICE_REVIEW_MODE=rules` 和 `FLOWINVOICE_LLM_DAILY_CALLS=0` 并执行 `docker compose -p "${PROJECT:?请设置独立项目名}" -f compose.server.yml up -d --force-recreate`。更换密钥后同样重建容器，保留原账号口令和数据卷。
 - 单进程 SQLite 演示数据存于 `state` 卷，OCR 缓存在 `models` 卷。重启复用原批次，仅缺失的账号使用初始密码。更改 JSON 不能重置已有账号。切勿删除数据卷。要准备全新彩排，可在 `.env` 设置新的 `FLOWINVOICE_SERVER_BATCH=s15-rehearsal2`，重新执行启动命令，并相应调整样票路径。切回原批次名可查看之前的数据。

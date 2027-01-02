@@ -1,5 +1,6 @@
 # app/graphs/businesses/travel/module.py —— 差旅业务模块（本期第一条闭环）
 # 业务：实现 BusinessModule 接口；注册表注册后即可被总控图驱动（docs/AGENTS.md §4 插件式扩展）
+import asyncio
 import json
 
 from app.graphs.base_subgraph import build_subgraph
@@ -58,14 +59,15 @@ class TravelModule(BusinessModule):
     def build_summary_agentic(self, state: dict) -> dict:
         # #32 函数调用实战：单票且 LLM 可用时，把只读工具（查制度条款/查组织）绑定给 LLM 自主选择，
         #       检索结果回填 research_notes（可追溯），LLM 据其产出总结；
-        #       其余情形（多票批确定性汇总 / 无 key / agent 失败）回落既有 build_summary 路径，行为不变。
+        #       其余情形（多票批 / 无 key / 调查失败）直接使用确定性总结。
         # 边界：工具全部只读；LLM 只做"要不要查/查什么/怎么写总结"，不碰钱与真伪判定（docs/03 §3 混合决策）
         if len(state.get("tickets") or []) > 1 or self._container.llm_tool is None:
             return {"summary": self.build_summary(state)}
-        agent = self._container.llm_tool.agentic_summary(state, self._readonly_agent_tools())
+        agent = asyncio.run(self._container.llm_tool.agentic_summary(state, self._readonly_agent_tools()))
         if agent:
             return agent
-        return {"summary": self.build_summary(state)}
+        # 业务：额度用尽或调查中止后，不能再经旧单票总结发起额外请求。
+        return {"summary": build_travel_summary(state)}
 
     def _readonly_agent_tools(self) -> dict:
         """#32 注入给 LLM 的只读工具实现（真正执行方；判定类动作不在此清单）"""

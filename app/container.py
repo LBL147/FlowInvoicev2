@@ -6,7 +6,6 @@ from pathlib import Path
 
 from langgraph.checkpoint.memory import MemorySaver
 
-from app.adapters.llm import LLMClient
 from app.adapters.mock_oa import (
     MockEmailProvider,
     MockNotifyProvider,
@@ -21,7 +20,6 @@ from app.core.config import (
     AMOUNT_DIFF_THRESHOLD,
     CLAUSES_DIR,
     DB_PATH,
-    LLM_API_KEY,
     POLICY_DIR,
     RAG_ENABLED,
     RAG_TOP_K,
@@ -39,7 +37,6 @@ from app.shared.policies.rag import PolicyIndex
 from app.shared.policies.vector_store import PolicyVectorStore
 from app.tools.advance_tool import AdvanceTool
 from app.tools.email_tool import EmailTool
-from app.tools.llm_tool import LlmTool
 from app.tools.notify_tool import NotifyTool
 from app.tools.ocr_tool import OcrTool, PaddleOcrProvider
 from app.tools.policy_rag_tool import PolicyRagTool
@@ -76,9 +73,8 @@ class Container:
         self.amount_threshold = amount_threshold
 
         # 工具层（封装 provider，供图节点调用）
-        # 业务：LLM 无 key 时 llm_tool 为 None，全链路降级确定性路径（同 vector_store 范式）；
-        #       识别工具按票据形态分派（XML 直解析 / 文本模板库 / 本地 OCR）
-        self.llm_tool = LlmTool(LLMClient(storage=storage)) if LLM_API_KEY else None
+        # 业务：原图始终用规则。审核与助手由服务入口独立装配，不能借通用密钥启用旧节点。
+        self.llm_tool = None
         # 业务：PaddleOcrProvider 惰性加载——组件未装时图片/扫描识别明确降级报错，
         #       XML/文本等核心格式不受影响（docs/04 §3.1 降级故事）
         # 业务：票面残缺须由员工补正，不得发送给外部模型猜测或覆盖冲突。

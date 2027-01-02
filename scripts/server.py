@@ -9,6 +9,26 @@ from pathlib import Path
 from scripts.seed_demo import BATCHES, ROOT, configure_demo, seed_batch
 
 
+def configure_models(state, batch: str, key: str):
+    """仅为明确指定的本机批次装配审核客户端，不把审核密钥交给报销图。"""
+    from app.adapters.llm import LLMClient
+    from app.tools.llm_tool import LlmTool
+
+    mode = os.environ.get("FLOWINVOICE_REVIEW_MODE", "rules")
+    # 业务：升级、缺密钥、未知模式或批次未获准时一律保持规则审核，助手沿用独立开关。
+    state.review_mode = "rules"
+    state.review_client = state.assistant_tool = None
+    if not key.strip():
+        return
+    options = dict(storage=state.container.storage, api_key=key.strip(),
+                   model=os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash"), base_url="https://api.deepseek.com")
+    if os.environ.get("FLOWINVOICE_ASSISTANT_ONLINE", "1") == "1":
+        state.assistant_tool = LlmTool(LLMClient(**options))
+    if mode in ("shadow", "assist") and batch == os.environ.get("FLOWINVOICE_REVIEW_BATCH"):
+        state.review_mode = mode
+        state.review_client = LLMClient(**options, mode=mode)
+
+
 def create_app():
     path = Path(os.environ.get("FLOWINVOICE_SECRET_FILE", "/run/secrets/server.json"))
     settings = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -26,11 +46,6 @@ def create_app():
     from app.main import app
     from app.adapters.org import load_org_data
     from app.shared.access import PASSWORD_HASHER
-    from app.adapters.llm import LLMClient
-    from app.tools.llm_tool import LlmTool
-
-    key = settings.get("deepseek_key", "").strip()
-    online = os.environ.get("FLOWINVOICE_ASSISTANT_ONLINE", "1") == "1"
     roles = load_org_data()["account_roles"]
     passwords = settings["passwords"]
     if any(not isinstance(passwords.get(uid), str) or not 12 <= len(passwords[uid]) <= 1024 for uid in roles):
@@ -41,10 +56,7 @@ def create_app():
     async def lifespan(application):
         async with original(application):
             db = application.state.container.storage
-            if key and online:
-                application.state.assistant_tool = LlmTool(LLMClient(
-                    storage=db, api_key=key, model=os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash"),
-                    base_url="https://api.deepseek.com"))
+            configure_models(application.state, name, settings.get("deepseek_key", ""))
             db.seed_accounts({uid: (PASSWORD_HASHER.hash(passwords[uid]), codes)
                               for uid, codes in roles.items() if not db.get_account(uid)})
             yield

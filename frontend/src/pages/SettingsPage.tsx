@@ -121,7 +121,9 @@ export function SettingsPage() {
     </Card>
     <Card title="服务配置">
       DeepSeek　<Tag>{data.model_configured ? "已配置" : "未配置"}</Tag>
-      <p>今日调用 {data.model_usage.calls} / {data.model_usage.limit} 次，已报告 {data.model_usage.tokens} 个 token</p>
+      <p>今日调用 {data.model_usage.calls} / {data.model_usage.limit} 次
+        {data.model_usage.tokens !== null && `，已报告 ${data.model_usage.tokens} 个 token`}
+        {data.model_usage.unknown_calls > 0 && `，其中 ${data.model_usage.unknown_calls} 次用量未知`}</p>
       <span className="muted">按北京时间零点重置。超时和失败也占用次数，额度用尽后仍可使用规则查询。</span>
     </Card>
 

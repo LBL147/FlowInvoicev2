@@ -158,7 +158,7 @@ def replay(directory):
         child, resubmitted = submit("1002", again, {**data, "parent_request_id": parent}, approve)
         assert storage.find_invoice(number)["request_id"] == child
         result["resubmit"] = [returned, resubmitted]
-        assert storage.model_usage_today() == {"calls": 0, "tokens": 0}
+        assert storage.model_usage_today() == {"calls": 0, "tokens": 0, "unknown_calls": 0}
     assert sitecustomize.blocked_requests == 0
     with (directory / "baseline.json").open("x", encoding="utf-8") as output:
         json.dump(result, output, ensure_ascii=False, indent=2)
