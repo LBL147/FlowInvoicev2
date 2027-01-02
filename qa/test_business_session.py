@@ -1229,7 +1229,7 @@ def test_assistant_faults(client, server, api_batch, monkeypatch):
     for case, reason in [("no-key", "未配置助手密钥"), ("disconnect", "网络不可用"), ("timeout", "模型超时"),
                          (429, "模型限流"), (503, "模型接口异常"), ("invalid", "模型输出无效"),
                          ("fact", "事实不符"), ("negation", "事实不符"), ("citation", "引用不符"), ("restored", None)]:
-        tool = LlmTool(LLMClient(api_key="" if case == "no-key" else secrets.token_hex(8)))
+        tool = LlmTool(LLMClient(storage=state.container.storage, api_key="" if case == "no-key" else secrets.token_hex(8)))
         monkeypatch.setitem(state._state, "assistant_tool", tool)
         start = time.monotonic()
         result = client.post(url, json=body, headers=headers).raise_for_status().json()
@@ -1245,6 +1245,33 @@ def test_assistant_faults(client, server, api_batch, monkeypatch):
                             simulated_calls=calls.count(case), real_calls=0))
     with (api_batch / "assistant-faults.json").open("x", encoding="utf-8") as f:
         json.dump(records, f, ensure_ascii=False, indent=2)
+
+
+def test_model_budget_falls_back(client, server, monkeypatch):
+    """最后一次查询超时后，财务追问和单据助手均不再外发，原规则事实仍可核对。"""
+    import httpx
+    from app.adapters.llm import LLMClient
+    from app.tools.llm_tool import LlmTool
+
+    headers = sign_in(client, server, "1001")
+    state = client.app.state
+    db = state.container.storage
+    before = db.model_usage_today()
+    monkeypatch.setattr("app.core.config.LLM_DAILY_CALLS", before["calls"] + 1)
+    monkeypatch.setitem(state._state, "assistant_tool", LlmTool(LLMClient(storage=db, api_key="test-only")))
+    finance = "/api/assistant/finance"
+    body = dict(scope="mine", question="本月已付多少", online=True)
+    with patch.object(httpx.AsyncClient, "post", side_effect=httpx.ReadTimeout("private")) as post:
+        first = client.post(finance, json=body, headers=headers).raise_for_status().json()
+        assert first["mode"] == "rules" and first["fallback_reason"] == "模型超时"
+        followup = dict(chat_id=first["chat_id"], question="那上月呢", online=True)
+        answer = client.post(finance, json=followup, headers=headers).raise_for_status().json()
+        assert answer["mode"] == "rules" and answer["fallback_reason"] == "今日模型额度已用尽"
+        request = {"request_id": server[2]["history_request_id"], "question": "金额怎么算？"}
+        detail = client.post("/api/assistant/ask", json=request, headers=headers).raise_for_status().json()
+        assert detail["mode"] == "rules" and detail["fallback_reason"] == answer["fallback_reason"]
+        assert "260.00" in detail["answer"] and detail["usage"]["calls"] == 0
+        assert post.await_count == 1 and db.model_usage_today()["calls"] == before["calls"] + 1
 
 
 def test_assistant_policy_fallback():
@@ -1300,7 +1327,7 @@ def test_s15_finance_online(client, server, monkeypatch):
         n = len(json.loads(payload)["事实"])
         return {"order": list(range(n, 0, -1)) if len(calls) == 1 else [1, 1], "action": 2}
 
-    fake = LLMClient(api_key="test-only")
+    fake = LLMClient(storage=client.app.state.container.storage, api_key="test-only")
     monkeypatch.setattr(fake, "assistant_completion", completion)
     monkeypatch.setitem(client.app.state._state, "assistant_tool", LlmTool(fake))
     assert client.get("/api/assistant/capabilities").json() == {"online": True}
@@ -1393,7 +1420,7 @@ def test_chat_revoked_during_model_and_timeout(client, server, monkeypatch):
     headers = sign_in(client, server, "1002")
     url = "/api/assistant/finance"
     history = "/api/assistant/conversations"
-    fake = LLMClient(api_key="test-only")
+    fake = LLMClient(storage=storage, api_key="test-only")
     monkeypatch.setitem(client.app.state._state, "assistant_tool", LlmTool(fake))
     revoked = False
 

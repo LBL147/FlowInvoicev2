@@ -11,6 +11,15 @@ from app.adapters.base import StorageProvider
 
 # 作用：员工建表后追加身份表。两库均用 UTC 秒，避免本地时区和字符串比较差异。
 AUTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS model_usage (
+    call_id TEXT PRIMARY KEY,
+    started_at BIGINT NOT NULL,
+    channel TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    elapsed_ms BIGINT,
+    prompt_tokens BIGINT, completion_tokens BIGINT, total_tokens BIGINT
+);
+CREATE INDEX IF NOT EXISTS usage_started ON model_usage(started_at);
 CREATE TABLE IF NOT EXISTS travel_versions (
     revision INTEGER PRIMARY KEY,
     version TEXT NOT NULL UNIQUE,
@@ -259,8 +268,44 @@ class UserTransaction:
         _audit(self._execute, now, actor, action, target, "success", summary)
 
 
+def _usage_window(now: int) -> tuple[int, int]:
+    """调用占额和后台统计统一使用北京时间自然日的左闭右开区间。"""
+    start = now - (now + 28800) % 86400
+    return start, start + 86400
+
+
 class IdentityStorage(StorageProvider):
     """复用组织与会话 SQL，使 SQLite 和 PostgreSQL 的初始化、授权语义一致。"""
+
+    def reserve_model_call(self, channel: str, limit: int) -> str | None:
+        """事务内先占一个调用名额，避免多个服务进程同时突破日限额。"""
+        with self._identity_db(write=True) as execute:
+            now = int(time())
+            # 业务：按 UTC+8 零点切日，超时、失败和中断都可能已计费，不退还名额。
+            used = execute("SELECT COUNT(*) AS calls FROM model_usage WHERE started_at >= ? AND started_at < ?",
+                           _usage_window(now)).fetchone()["calls"]
+            if used >= limit:
+                return None
+            key = uuid4().hex
+            execute("INSERT INTO model_usage(call_id, started_at, channel, outcome) VALUES (?, ?, ?, 'pending')",
+                    (key, now, channel))
+            return key
+
+    def finish_model_call(self, key: str, outcome: str, elapsed: int, stats: dict):
+        """仅存数值与固定分类，不存请求、密钥、模型输出或上游错误文本。"""
+        with self._identity_db() as execute:
+            execute("""UPDATE model_usage SET outcome=?, elapsed_ms=?, prompt_tokens=?, completion_tokens=?,
+                       total_tokens=? WHERE call_id=?""",
+                    (outcome, elapsed, stats.get("prompt_tokens"), stats.get("completion_tokens"),
+                     stats.get("total_tokens"), key))
+
+    def model_usage_today(self) -> dict:
+        """仅向管理员汇总今日占用和上游已返回的 token 数。"""
+        with self._identity_db() as execute:
+            row = execute("""SELECT COUNT(*) AS calls, COALESCE(SUM(total_tokens), 0) AS tokens
+                             FROM model_usage WHERE started_at >= ? AND started_at < ?""",
+                          _usage_window(int(time()))).fetchone()
+            return {"calls": row["calls"], "tokens": int(row["tokens"])}
 
     def deliver_message(self, request_id: str, to_role: str, title: str, content: str, *,
                         recipient: str, event: str, permission: str, step: str) -> bool:

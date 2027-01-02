@@ -101,9 +101,11 @@ class PolicyRestore(PolicyBase):
 
 
 @router.get("/api/admin/settings")
-def read_settings(admin: Admin, service: Service) -> dict:
-    """仅返回模型是否配置，不提供私有配置或连接信息。"""
-    return {**settings(service.storage, admin.employee_id), "model_configured": bool(config.LLM_API_KEY)}
+def read_settings(admin: Admin, service: Service, request: Request) -> dict:
+    """仅返回模型状态与汇总，不提供私有配置或连接信息。"""
+    online = getattr(request.app.state, "assistant_tool", None)
+    return {**settings(service.storage, admin.employee_id), "model_configured": bool(config.LLM_API_KEY or online),
+            "model_usage": {**service.storage.model_usage_today(), "limit": config.LLM_DAILY_CALLS}}
 
 
 @router.put("/api/admin/settings/draft", status_code=204)

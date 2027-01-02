@@ -239,6 +239,8 @@ def seed_batch(directory: Path, today: date, *, with_accounts: bool = False, wit
 def assistant_tool():
     """仅在 configure_demo 核验后的服务进程取专用密钥，地址固定，不继承通用模型配置。"""
     from app.adapters.llm import LLMClient
+    from app.adapters.storage import SqliteStorage
+    from app.core.config import DB_PATH
     from app.tools.llm_tool import LlmTool
 
     key = os.environ.pop("DEEPSEEK_API_KEY", "")
@@ -251,7 +253,8 @@ def assistant_tool():
                 key = winreg.QueryValueEx(env, "DEEPSEEK_API_KEY")[0]
         except OSError:
             key = ""
-    return LlmTool(LLMClient(api_key=key.strip(), model="deepseek-v4-flash", base_url="https://api.deepseek.com"))
+    return LlmTool(LLMClient(storage=SqliteStorage(DB_PATH), api_key=key.strip(),
+                             model="deepseek-v4-flash", base_url="https://api.deepseek.com"))
 
 
 def main() -> None:

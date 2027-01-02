@@ -78,7 +78,7 @@ class Container:
         # 工具层（封装 provider，供图节点调用）
         # 业务：LLM 无 key 时 llm_tool 为 None，全链路降级确定性路径（同 vector_store 范式）；
         #       识别工具按票据形态分派（XML 直解析 / 文本模板库 / 本地 OCR）
-        self.llm_tool = LlmTool(LLMClient()) if LLM_API_KEY else None
+        self.llm_tool = LlmTool(LLMClient(storage=storage)) if LLM_API_KEY else None
         # 业务：PaddleOcrProvider 惰性加载——组件未装时图片/扫描识别明确降级报错，
         #       XML/文本等核心格式不受影响（docs/04 §3.1 降级故事）
         # 业务：票面残缺须由员工补正，不得发送给外部模型猜测或覆盖冲突。

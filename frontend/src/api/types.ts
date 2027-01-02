@@ -274,6 +274,7 @@ export interface RuleVersion extends RulePreview {
 
 export interface Settings {
   model_configured: boolean;
+  model_usage: { calls: number; limit: number; tokens: number };
   history: RuleVersion[];
   draft: (RulePreview & { draft_id: string }) | null;
 }

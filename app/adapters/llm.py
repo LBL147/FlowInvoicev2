@@ -5,10 +5,12 @@
 import asyncio
 import json
 import re
+from time import monotonic
 from functools import lru_cache
 
 import httpx
 
+from app.core import config
 from app.core.config import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
 
 
@@ -35,7 +37,7 @@ def _extract_json(content: str) -> dict:
             return json.loads(m.group(0))
         except json.JSONDecodeError:
             pass
-    raise LlmUnavailableError(f"LLM 输出非合法 JSON: {content[:120]!r}")
+    raise LlmUnavailableError("模型输出无效")
 
 
 class LLMClient:
@@ -43,15 +45,18 @@ class LLMClient:
 
     def __init__(
         self,
+        *,
+        storage,
         api_key: str = LLM_API_KEY,
         model: str = LLM_MODEL,
         base_url: str = LLM_BASE_URL,
         client: httpx.Client | None = None,
     ):
+        self._storage = storage
         self._api_key = api_key
         self._model = model
         self._base_url = base_url.rstrip("/")
-        self._client = client or httpx.Client(timeout=30)
+        self._client = client or httpx.Client(timeout=7.5, trust_env=False)
 
     def _payload(self, system: str, user: str, temperature: float) -> dict:
         """同步图节点与异步助手共用兼容接口的消息结构。"""
@@ -59,38 +64,100 @@ class LLMClient:
             {"role": "system", "content": system}, {"role": "user", "content": user},
         ]}
 
-    async def assistant_completion(self, system: str, user: str, stats: dict) -> dict:
-        """单次、可取消的短回答。只向上层返回安全故障分类和用量。"""
+    def _reserve(self, channel):
+        """占额失败时禁止外发，调用方仍可返回确定性结果。"""
         if not self._api_key:
             raise LlmUnavailableError("未配置助手密钥")
-        payload = self._payload(system, user, 0)
-        payload.update(response_format={"type": "json_object"}, thinking={"type": "disabled"}, max_tokens=384)
-        stats.update(model=self._model, calls=1)
         try:
+            key = self._storage.reserve_model_call(channel, config.LLM_DAILY_CALLS)
+        except Exception:
+            raise LlmUnavailableError("模型计量不可用") from None
+        if not key:
+            raise LlmUnavailableError("今日模型额度已用尽")
+        return key
+
+    def _finish(self, key, start, outcome, stats):
+        """用量写回失败时保留已占用记录，不重复请求。"""
+        try:
+            self._storage.finish_model_call(key, outcome, round((monotonic() - start) * 1000), stats)
+        except Exception:
+            raise LlmUnavailableError("模型计量不可用") from None
+
+    @staticmethod
+    def _choice(response, stats):
+        """共享兼容接口的计量白名单。缺失 token 记为未知，不估算费用。"""
+        if response.status_code != 200:
+            raise LlmUnavailableError("模型限流" if response.status_code == 429 else "模型接口异常")
+        body = response.json()
+        if isinstance(body.get("model"), str) and re.fullmatch(r"deepseek-[\w.-]{1,64}", body["model"], re.I):
+            stats["returned_model"] = body["model"]
+        usage = body.get("usage")
+        if isinstance(usage, dict):
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                value = usage.get(key)
+                if type(value) is int and 0 <= value < 2**31:
+                    stats[key] = value
+        choice = body["choices"][0]
+        if not isinstance(choice["message"], dict):
+            raise ValueError
+        return choice
+
+    async def assistant_completion(self, system: str, user: str, stats: dict) -> dict:
+        """单据及财务助手共用短请求，外层总超时取消时仍登记用量。"""
+        key = await asyncio.to_thread(self._reserve, "assistant")
+        start, outcome = monotonic(), "failed"
+        try:
+            payload = self._payload(system, user, 0)
+            payload.update(response_format={"type": "json_object"}, thinking={"type": "disabled"}, max_tokens=384)
             tls = await asyncio.to_thread(_assistant_tls)
-            async with httpx.AsyncClient(verify=tls, trust_env=False, timeout=7.5) as client:
+            # 作用：总时限早于工具层 7.6 秒的取消上限，慢分块也按超时登记。
+            async with asyncio.timeout(7), httpx.AsyncClient(verify=tls, trust_env=False, timeout=7) as client:
+                stats.update(model=self._model, calls=1)
                 response = await client.post(f"{self._base_url}/v1/chat/completions",
                                              headers={"Authorization": f"Bearer {self._api_key}"}, json=payload)
-        except httpx.TimeoutException:
+            choice = self._choice(response, stats)
+            if choice.get("finish_reason") != "stop":
+                raise ValueError
+            result = json.loads(choice["message"]["content"])
+            outcome = "success"
+            return result
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except (TimeoutError, httpx.TimeoutException):
+            outcome = "timeout"
             raise LlmUnavailableError("模型超时") from None
         except httpx.HTTPError:
             raise LlmUnavailableError("网络不可用") from None
-        if response.status_code != 200:
-            raise LlmUnavailableError("模型限流" if response.status_code == 429 else "模型接口异常")
-        try:
-            body = response.json()
-            if isinstance(body.get("model"), str) and re.fullmatch(r"deepseek-[\w.-]{1,64}", body["model"], re.I):
-                stats["returned_model"] = body["model"]
-            usage = body.get("usage") or {}
-            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                if type(usage.get(key)) is int:
-                    stats[key] = usage[key]
-            choice = body["choices"][0]
-            if choice.get("finish_reason") != "stop":
-                raise ValueError
-            return json.loads(choice["message"]["content"])
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
             raise LlmUnavailableError("模型输出无效") from None
+        finally:
+            await asyncio.to_thread(self._finish, key, start, outcome, stats)
+
+    def _request(self, payload, channel):
+        """同步图每一轮独立占额，超时、异常与无额度均走原有规则路径。"""
+        key = self._reserve(channel)
+        start, outcome, stats = monotonic(), "failed", {}
+        try:
+            response = self._client.post(
+                f"{self._base_url}/v1/chat/completions",
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                json=payload, timeout=7.5,
+            )
+            message = self._choice(response, stats)["message"]
+            if channel == "completion" and not isinstance(message.get("content"), str):
+                raise ValueError
+            outcome = "success"
+            return message
+        except httpx.TimeoutException:
+            outcome = "timeout"
+            raise LlmUnavailableError("模型超时") from None
+        except httpx.HTTPError:
+            raise LlmUnavailableError("网络不可用") from None
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+            raise LlmUnavailableError("模型输出无效") from None
+        finally:
+            self._finish(key, start, outcome, stats)
 
     def complete(
         self,
@@ -105,30 +172,11 @@ class LLMClient:
         返回：json_mode=True → 解析后的 dict；json_mode=False → {"text": "<模型输出>"}
         失败：一律抛 LlmUnavailableError（不抛原始异常，调用方只需处理这一种）
         """
-        if not self._api_key:
-            raise LlmUnavailableError("未配置 FLOWINVOICE_LLM_API_KEY")
-
         payload = self._payload(system, user, temperature)
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-        try:
-            resp = self._client.post(
-                f"{self._base_url}/v1/chat/completions",
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json=payload,
-            )
-        except httpx.HTTPError as exc:
-            raise LlmUnavailableError(f"LLM 请求失败: {exc}") from exc
-
-        if resp.status_code != 200:
-            raise LlmUnavailableError(f"LLM 接口返回 {resp.status_code}: {resp.text[:200]}")
-
-        try:
-            content = resp.json()["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, json.JSONDecodeError) as exc:
-            raise LlmUnavailableError(f"LLM 返回结构异常: {exc}") from exc
-
+        content = self._request(payload, "completion")["content"]
         if not json_mode:
             return {"text": content}
         return _extract_json(content)
@@ -147,9 +195,6 @@ class LLMClient:
               `tool_calls` 存在则含 OpenAI 规范 {id, type, function{name, arguments}}）。
         失败：一律抛 LlmUnavailableError（不抛原始异常，调用方只需处理这一种）
         """
-        if not self._api_key:
-            raise LlmUnavailableError("未配置 FLOWINVOICE_LLM_API_KEY")
-
         payload: dict = {
             "model": self._model,
             "messages": [{"role": "system", "content": system}, *messages],
@@ -158,19 +203,4 @@ class LLMClient:
         if tools:
             payload["tools"] = tools  # OpenAI 函数定义；缺省 tool_choice=auto
 
-        try:
-            resp = self._client.post(
-                f"{self._base_url}/v1/chat/completions",
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json=payload,
-            )
-        except httpx.HTTPError as exc:
-            raise LlmUnavailableError(f"LLM 请求失败: {exc}") from exc
-
-        if resp.status_code != 200:
-            raise LlmUnavailableError(f"LLM 接口返回 {resp.status_code}: {resp.text[:200]}")
-
-        try:
-            return resp.json()["choices"][0]["message"]
-        except (KeyError, IndexError, json.JSONDecodeError) as exc:
-            raise LlmUnavailableError(f"LLM 返回结构异常: {exc}") from exc
+        return self._request(payload, "tools")

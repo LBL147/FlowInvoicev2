@@ -72,10 +72,16 @@ module.exports = async function chat({
   await turns.nth(2).filter({ hasText: "+260.00" }).waitFor();
   await page.getByRole("switch", { name: "DeepSeek 分析", checked: true }).waitFor();
   const fallback = await ask("差多少", "+260.00");
-  assert.ok(fallback.fallback_reason);
+  assert.equal(fallback.fallback_reason, "网络不可用");
   await turns.last().getByText(/已自动切回规则/).waitFor();
   await shot("06-offline");
   passed("重启恢复三轮，模拟断网后差额一致且明确降级");
+  // 业务：断网请求已占最后一个名额，再问时只能查规则，绝不能重发。
+  const limited = await ask("差多少", "+260.00");
+  assert.equal(limited.fallback_reason, "今日模型额度已用尽");
+  await turns.last().getByText(/已自动切回规则 · 今日模型额度已用尽/).waitFor();
+  await shot("06-quota");
+  passed("日额度耗尽后规则追问仍返回 +260.00，提示额度已用尽");
 
   stage("同浏览器切换账号");
   await logout();

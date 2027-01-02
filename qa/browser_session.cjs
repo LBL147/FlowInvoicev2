@@ -55,7 +55,7 @@ async function verify(browser, directory, output, restart, adminPassword) {
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8"));
   // 作用：从登录开始固定主案例尺寸，窄屏同时验证系统减少动效偏好。
   const viewport = narrow ? { width: 390, height: 844 } : wide ? { width: 1920, height: 1080 } : { width: 1366, height: 768 };
-  let context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
+  let context = await browser.newContext({ viewport, hasTouch: narrow, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
     ...(rehearsal ? { serviceWorkers: "block", recordVideo: { dir: output, size: viewport } } : {}) });
   if (rehearsal || chat || messages || reports || settings) await context.route("**/*", route =>
     new URL(route.request().url()).origin === base ? route.continue() : route.abort());
@@ -116,7 +116,7 @@ async function verify(browser, directory, output, restart, adminPassword) {
     // 业务：整体验收不同身份不共享任何浏览器存储，仍要先完成真实退出。
     if ((reports || audit && dashboard) && identity !== id) {
       await context.close();
-      context = await browser.newContext({ viewport, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference" });
+      context = await browser.newContext({ viewport, hasTouch: narrow, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference" });
       await context.route("**/*", route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
       page = await context.newPage();
       page.setDefaultTimeout(9000);
@@ -928,7 +928,7 @@ async function main() {
   const start = (blocked = false) => spawn(python, [
     ...(blocked ? ["-m", "qa.assistant_disconnected"] : seed), "--serve", batch, "--port", "8000",
     ...(online && !blocked ? ["--assistant-online"] : []),
-  ], options);
+  ], chat && blocked ? { ...options, env: { ...env, FLOWINVOICE_LLM_DAILY_CALLS: "1" } } : options);
   let api = start();
   async function restart(blocked = false) {
     // 作用：只结束本脚本创建的服务，等待退出后在同一新批恢复检查点。

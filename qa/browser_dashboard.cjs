@@ -19,6 +19,18 @@ module.exports = async function dashboard({
   const details = "/api/dashboard/details";
   const home = () => button("财务看板").click();
   const mobile = page.viewportSize().width === 390;
+  // 作用：窄屏实际触摸前检查整个按钮和五个命中点，防止吸顶栏或浮层挡住部分区域。
+  async function activate(control) {
+    if (!mobile || !reports || page.viewportSize().width !== 390) return control.click();
+    await control.tap({ trial: true });
+    assert.ok(await control.evaluate(el => {
+      const { left, right, top, bottom, width, height } = el.getBoundingClientRect();
+      return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight &&
+        [[.5,.5],[.1,.2],[.9,.2],[.1,.8],[.9,.8]].every(([x,y]) =>
+          el.contains(document.elementFromPoint(left + x * width, top + y * height)));
+    }), await control.innerText());
+    await control.tap();
+  }
   async function navigate(name) {
     if (mobile) await button("打开菜单").click();
     await menu(name).click();
@@ -42,7 +54,7 @@ module.exports = async function dashboard({
     for (const [format, label] of [["xlsx", "Excel"], ["pdf", "PDF"]]) {
       const [file, res] = await Promise.all([
         page.waitForEvent("download"),
-        checkStatus(exportPath, 200, () => button((data.metric ? "明细 " : "汇总 ") + label).click()),
+        checkStatus(exportPath, 200, () => activate(button((data.metric ? "明细 " : "汇总 ") + label))),
       ]);
       assert.equal(res.headers()["cache-control"], "no-store");
       assert.ok(file.suggestedFilename().includes(data.month) && file.suggestedFilename().endsWith("." + format));
@@ -193,7 +205,8 @@ module.exports = async function dashboard({
   if (!show) await selectAdvance();
   await page.locator(".ant-select-selection-item").filter({ hasText: app_id }).filter({ hasText: "¥1,800.00" }).scrollIntoViewIfNeeded();
   await shot("05-selection");
-  const main = await (await checkStatus("/api/reimburse", 200, submit)).json();
+  const main = await (await checkStatus("/api/reimburse", 200, mobile && reports
+    ? () => activate(button(/提交报销，交给/)) : submit)).json();
   const id = results.request_id = main.request_id;
   assert.equal(main.advance_application.app_id, app_id);
   assert.deepEqual(main.tickets.map(t => t.invoice_data.amount), [528.5, 1021.5, 450]);
@@ -258,11 +271,33 @@ module.exports = async function dashboard({
 
   for (const [actor, next, label] of [["2001", "leader_decision", "08-reviewed"], ["4001", "done", "09-approved"]]) {
     await login(actor, ["审批中心"]);
+    if (mobile && reports) {
+      stage("消息 " + actor);
+      const inbox = "/api/messages?page=1";
+      const data = await (await checkStatus(inbox, 200, () => activate(button(/^消息中心/)))).json();
+      const item = data.items.find(entry => entry.request_id === id && !entry.read_at);
+      assert.ok(item.can_open);
+      const entry = page.locator(".inbox article").filter({ hasText: id });
+      await entry.getByText("未读").waitFor();
+      await shot(label + "-inbox");
+      await checkStatus("/api/messages/" + item.message_id + "/read", 204,
+        () => activate(entry.getByRole("button", { name: "查看单据" })));
+      const detail = page.locator(".request-modal");
+      await detail.getByText(id, { exact: false }).first().waitFor();
+      await activate(detail.locator(".ant-modal-close"));
+      await detail.waitFor({ state: "hidden" });
+      await entry.getByText("已读", { exact: true }).waitFor();
+      assert.equal((await (await get(inbox)).json()).unread, data.unread - 1);
+      await activate(page.locator(".inbox .ant-drawer-close"));
+      await page.locator(".inbox").waitFor({ state: "hidden" });
+      passed(actor + " 触摸消息、回查本单并核对已读");
+    }
     stage("审批 " + actor);
     const open = button("查看并处理");
     await open.click({ trial: true });
     await shot(label + "-queue");
-    await open.press("Enter");
+    if (mobile && reports) await activate(open);
+    else await open.press("Enter");
     await page.locator(".ant-modal-close").click({ trial: true });
     await shot(label + "-open");
     await page.locator(".ant-modal:focus-within").waitFor();
@@ -272,7 +307,7 @@ module.exports = async function dashboard({
     await page.locator(".ant-modal textarea").fill("已核对住宿超标 150 元与预算超额 200 元，同意整单特批");
     await button("批准").click({ trial: true });
     await shot(label + "-comment");
-    const result = await (await checkStatus(mainPath() + "/decide", 200, () => button("批准").click())).json();
+    const result = await (await checkStatus(mainPath() + "/decide", 200, () => activate(button("批准")))).json();
     assert.deepEqual([result.current_step, result.decision.actor], [next, actor]);
     await closeResult();
     await page.locator(".refresh button:focus").waitFor();
@@ -331,7 +366,7 @@ module.exports = async function dashboard({
   await page.getByRole("row").filter({ hasText: id }).getByRole("button").click();
   await button("确认模拟打款").click({ trial: true });
   await shot("10-confirm");
-  const payment = await (await checkStatus(mainPath() + "/pay", 200, () => button("确认模拟打款").click())).json();
+  const payment = await (await checkStatus(mainPath() + "/pay", 200, () => activate(button("确认模拟打款")))).json();
   assert.equal(payment.status, "paid");
   await closeResult();
   await view(nav, {}, "4260.00", [id, history, cross.request_id].sort().reverse());

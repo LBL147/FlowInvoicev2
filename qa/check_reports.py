@@ -20,7 +20,8 @@ def check_downloads(batch: str):
     directory = BATCHES / batch
     output = ROOT / "output/playwright" / ("s16-10" if joint else "s16-09") / batch
     checks = json.loads((output / "checks.json").read_text(encoding="utf-8"))
-    assert checks["batch"] == batch and len(checks["reports"]) == (5 if joint else 14)
+    count = 6 if "load" in checks else 5
+    assert checks["batch"] == batch and len(checks["reports"]) == (count if joint else 14)
     results = {}
     for name, data in checks["reports"].items():
         assert re.fullmatch("[a-z0-9-]+", name)
@@ -70,7 +71,7 @@ def check_downloads(batch: str):
         assert checks["integrity"] == checks["foreign_keys"] == "ok" and not checks["health"]["failures"]
         with (output / "reports.json").open("x", encoding="utf-8") as file:
             json.dump({"batch": batch, "reports": results}, file, indent=2)
-        print(batch, "10 份下载，逐项差额 0 分，双库检查通过")
+        print(batch, count * 2, "份下载，逐项差额 0 分，双库检查通过")
         return
     with closing(sqlite3.connect((directory / "flowinvoice.db").as_uri() + "?mode=ro", uri=True)) as db:
         audits = db.execute("SELECT actor, result, count(*) FROM auth_audit WHERE action='dashboard.export' "

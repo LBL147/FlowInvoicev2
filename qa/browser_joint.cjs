@@ -105,6 +105,11 @@ module.exports = function jointChecks({ base, button, menu, shot, sample, direct
     const next = name => p.waitForResponse(r => r.url().startsWith(api + name)).then(data);
     const [summary, detail] = await Promise.all([next("overview"),
       stage === "leader" ? null : next("details"), menu(p, "财务看板")]);
+    if (stage === "loading") {
+      assert.equal(summary.metrics.paid, "260.00");
+      await save(p, "loading-summary", summary);
+      return;
+    }
     assert.equal(summary.metrics.in_review, "0.00");
     assert.equal(summary.metrics.approved, paid ? "0.00" : "2978.50");
     assert.equal(summary.metrics.paid, paid ? "3238.50" : "260.00");

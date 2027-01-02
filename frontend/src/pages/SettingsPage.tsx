@@ -121,7 +121,8 @@ export function SettingsPage() {
     </Card>
     <Card title="服务配置">
       DeepSeek　<Tag>{data.model_configured ? "已配置" : "未配置"}</Tag>
-      <span className="muted">仅显示配置状态，连接信息由服务端维护。</span>
+      <p>今日调用 {data.model_usage.calls} / {data.model_usage.limit} 次，已报告 {data.model_usage.tokens} 个 token</p>
+      <span className="muted">按北京时间零点重置。超时和失败也占用次数，额度用尽后仍可使用规则查询。</span>
     </Card>
 
     <Modal open={!!dialog} destroyOnClose width={660} confirmLoading={busy}

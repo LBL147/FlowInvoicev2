@@ -61,7 +61,9 @@ module.exports = async function settings({
   const pending = await upload("1550.01", original, small);
   await manage();
   const initial = await read(url);
-  assert.deepEqual(Object.keys(initial).sort(), ["draft", "history", "model_configured"]);
+  assert.deepEqual(Object.keys(initial).sort(), ["draft", "history", "model_configured", "model_usage"]);
+  assert.deepEqual(initial.model_usage, { calls: 0, limit: 100, tokens: 0 });
+  await page.getByText(/今日调用 0 \/ 100 次/).waitFor();
   assert.equal(initial.model_configured, false);
   assert.equal(initial.history[0].version, original);
   assert.deepEqual(initial.history[0].examples.map(x => Number(x.amount)), [1999.99, 2000, 2000.01]);

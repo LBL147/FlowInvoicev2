@@ -331,6 +331,8 @@ button.dashboard-metric { cursor: pointer; }
 
 /* 个人消息沿用工作台的标题层级，窄屏保留工号和铃铛。 */
 .topbar .message-bell { font-size: 19px; color: var(--ant-color-text-heading); }
+/* 未读数只作提示，点击角标也应打开消息。 */
+.topbar .ant-badge-count { pointer-events: none; }
 .inbox .ant-drawer-body { padding-block: 0 20px; }
 .inbox-item { padding: 16px 0; border-bottom: 1px solid var(--ant-color-border-secondary); }
 .inbox-item time { color: var(--ant-color-text-secondary); font-size: 13px; }
@@ -338,6 +340,15 @@ button.dashboard-metric { cursor: pointer; }
 .inbox-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .inbox .ant-pagination { margin-top: 16px; }
 @media (max-width: 480px) {
+  /* 业务：单手操作时保留足够的触控区域，底部按钮避开系统手势区。 */
+  .inbox .ant-drawer-body { padding-inline: 16px; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+  .inbox-actions .ant-btn { flex: 1; min-height: 44px; font-size: 14px; }
+  .inbox .ant-drawer-close, .inbox .ant-drawer-extra .ant-btn,
+  .dashboard-export .ant-btn, .decision .ant-btn, .workspace .form-actions .ant-btn { min-height: 44px; }
+  .request-modal .ant-modal-content { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .request-modal .decision textarea { font-size: 16px; }
+  .dashboard-export { width: 100%; }
+  .dashboard-export .ant-btn { flex: 1; }
   .shell .topbar { gap: 2px; }
   .topbar .ant-btn { padding-inline: 4px; }
   .identity { margin-inline: 6px; min-width: 0; }

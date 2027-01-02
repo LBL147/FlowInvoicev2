@@ -9,7 +9,8 @@ const { setTimeout: wait } = require("node:timers/promises");
 const { chromium } = require("playwright");
 
 const [distro, folder, run] = process.argv.slice(2);
-if (run) assert.match(run, /^fi10-[a-z0-9]{8,16}$/);
+if (run) assert.match(run, /^fi(10|14)-[a-z0-9]{8,16}$/);
+const loadTest = run?.startsWith("fi14-");
 const root = run ? "/tmp/" + run : "/srv/flow";
 assert.match(distro, /^fi08-[a-f0-9]{8}$/);
 assert.equal(process.env.PYTHON_DOTENV_DISABLED, "1");
@@ -23,6 +24,7 @@ const expected = JSON.parse(fs.readFileSync(path.join(folder, "expected.json")))
 const sample = name => path.resolve(folder, name);
 const checks = [], errors = [];
 let service, browser, stage = "启动", stderr = "";
+let revoking = false;
 const mark = text => { stage = text; console.log(stage); };
 const button = (p, name) => p.getByRole("button", { name });
 const row = (p, id) => p.getByRole("row").filter({ hasText: id });
@@ -48,7 +50,7 @@ async function start(action) {
     "FLOWINVOICE_REDIS_DSN=memory://", "PADDLE_PDX_MODEL_SOURCE=bos", "FLOWINVOICE_OCR_OFFLINE=1",
     ...(action === "missing" ? ["PADDLE_PDX_CACHE_HOME=/srv/flow/results/" + batch] : []),
     "python", "-m", "qa.ocr_service", batch, port, action === "seed" ? action : "restart",
-    ...(joint ? ["--joint"] : [])],
+    ...(joint ? ["--joint"] : []), ...(loadTest ? ["--load"] : [])],
     { windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
   service.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-5000); });
   if (action === "seed") service.stdin.write(password + "\n" + adminPassword + "\n");
@@ -80,6 +82,9 @@ async function login(id, narrow = false) {
   p.on("console", m => { if (m.type() === "error" && !/status of (401|422)/.test(m.text())) errors.push("console"); });
   p.on("response", r => {
     const url = new URL(r.url()).pathname;
+    // 业务：撤销 1001 后，个人列表或消息轮询可能比 me 先收到 401，仍须验证退出及原件失权。
+    if (revoking && id === "1001" && r.status() === 401 && r.request().method() === "GET"
+      && ["/api/requests", "/api/messages"].includes(url)) return;
     if (r.status() >= 400 && !(url === "/api/auth/me" && r.status() === 401)
       && !(url.endsWith("/recognize") && r.status() === 422)) errors.push(String(r.status()) + url.split("/")[2]);
   });
@@ -135,10 +140,16 @@ async function main() {
   mark("多票识别与移除重传");
   const upload = names => p.locator('input[type="file"]').setInputFiles(names.map(sample));
   const card = name => p.locator(".ocr-review").filter({ hasText: name });
+  const finance = loadTest && await login("3001");
   await upload(["missing.png", "clear.png", "broken.pdf", "scan.pdf", "hotel.xml", "same.xml", "bad-date.txt"]);
   await p.getByText(/正在识别票据/).first().waitFor();
   assert.ok(await submit(p).isDisabled());
   await shot(p, "01-loading");
+  // 业务：员工预检期间用另一会话实际下载两种报表，服务端按同一时钟判定重叠。
+  if (finance) {
+    await joint.view(finance, "loading");
+    await finance.context().close();
+  }
   await card("missing.png").filter({ hasText: "发票号码" }).waitFor({ timeout: 150000 });
   await card("broken.pdf").filter({ hasText: "文件损坏" }).waitFor();
   await card("missing.png").scrollIntoViewIfNeeded();
@@ -217,6 +228,7 @@ async function main() {
     if (joint) await joint.denied(other, id, expected[0].truth.date.slice(0, 7));
     if (id === "9001") {
       const csrf = (await (await other.request.get(base + "/api/auth/me")).json()).csrf_token;
+      revoking = true;
       assert.equal((await other.request.post(base + "/api/admin/sessions/revoke",
         { headers: { "X-CSRF-Token": csrf }, data: { employee_id: "1001" } })).status(), 200);
     }

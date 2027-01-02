@@ -31,10 +31,6 @@ def create_app():
 
     key = settings.get("deepseek_key", "").strip()
     online = os.environ.get("FLOWINVOICE_ASSISTANT_ONLINE", "1") == "1"
-    if key and online:
-        app.state.assistant_tool = LlmTool(LLMClient(
-            api_key=key, model=os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash"),
-            base_url="https://api.deepseek.com"))
     roles = load_org_data()["account_roles"]
     passwords = settings["passwords"]
     if any(not isinstance(passwords.get(uid), str) or not 12 <= len(passwords[uid]) <= 1024 for uid in roles):
@@ -45,6 +41,10 @@ def create_app():
     async def lifespan(application):
         async with original(application):
             db = application.state.container.storage
+            if key and online:
+                application.state.assistant_tool = LlmTool(LLMClient(
+                    storage=db, api_key=key, model=os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash"),
+                    base_url="https://api.deepseek.com"))
             db.seed_accounts({uid: (PASSWORD_HASHER.hash(passwords[uid]), codes)
                               for uid, codes in roles.items() if not db.get_account(uid)})
             yield

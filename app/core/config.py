@@ -58,6 +58,8 @@ RAG_VECTOR_DSN = os.environ.get("FLOWINVOICE_RAG_VECTOR_DSN", "") or STORAGE_DSN
 # 业务：无 key 时全链路自动降级确定性路径（规则/正则/模板），Demo 仍可离线运行
 #       （LLM 只做"理解与表达"，不碰钱的判定，见 docs/03 §3 混合决策）
 LLM_API_KEY = os.environ.get("FLOWINVOICE_LLM_API_KEY", "")
+# 业务：每个业务库共享北京时间自然日额度，0 只允许本地规则。
+LLM_DAILY_CALLS = max(0, int(os.environ.get("FLOWINVOICE_LLM_DAILY_CALLS", "100")))
 LLM_MODEL = os.environ.get("FLOWINVOICE_LLM_MODEL", "deepseek-v4-flash")
 LLM_BASE_URL = os.environ.get("FLOWINVOICE_LLM_BASE_URL", "https://api.deepseek.com")
 
