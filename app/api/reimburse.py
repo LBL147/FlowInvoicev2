@@ -16,6 +16,7 @@ from app.api.service import (
 from app.container import Container
 from app.core.config import ALLOWED_UPLOAD_EXTENSIONS, ASYNC_ENABLED, MAX_UPLOAD_BYTES
 from app.core.ids import new_request_id
+from app.core.state import original_keys as _allowed_original_keys
 from app.core.uploader import UploadValidationError
 from app.shared.access import allowed_actions, can_read_original, can_read_request
 from app.shared.policies.errors import OcrFailedError
@@ -351,24 +352,6 @@ def pay_request(
 def get_request_detail(request: Request, request_id: str, user: CurrentUser):
     """按登录身份投影单据及其可见留痕。"""
     return visible_detail(_container(request), request_id, user)
-
-
-def _allowed_original_keys(state: dict) -> set[str]:
-    """本单允许查看原件的 object_key 集（#93 对象存储取用接线：只放行属于本单的票）
-
-    来源：state 的 tickets[]（被接受并入审）+ rejected[]（被拒不入池）+ invoice_input
-    （老单票兼容镜像）里每张票 invoice_input.object_key——uploader 与 file_path 同 key 落对象存储。
-    """
-    keys: set[str] = set()
-    for holder in [state.get("invoice_input")]:
-        if holder and holder.get("object_key"):
-            keys.add(holder["object_key"])
-    for arr in ["tickets", "rejected"]:
-        for item in state.get(arr) or []:
-            inv = item.get("invoice_input") if isinstance(item, dict) else None
-            if inv and inv.get("object_key"):
-                keys.add(inv["object_key"])
-    return keys
 
 
 @router.get(

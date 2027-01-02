@@ -12,6 +12,8 @@
 !scripts/
 !scripts/server.py
 !scripts/seed_demo.py
+!scripts/init_admin.py
+!scripts/backup.py
 !requirements.txt
 **/__pycache__/
 **/*.pyc

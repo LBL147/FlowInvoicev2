@@ -3,6 +3,14 @@
 from typing import Optional, TypedDict
 
 
+def original_keys(state: dict) -> set[str]:
+    """下载授权和备份校验共用原件范围，兼容历史单票与未入发票池的拒收票。"""
+    inputs = [state.get("invoice_input")]
+    for group in ("tickets", "rejected"):
+        inputs.extend(item.get("invoice_input") for item in state.get(group) or [] if isinstance(item, dict))
+    return {item["object_key"] for item in inputs if item and item.get("object_key")}
+
+
 class ReimbursementState(TypedDict, total=False):
     """报销全流程状态"""
 

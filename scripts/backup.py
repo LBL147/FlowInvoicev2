@@ -11,6 +11,8 @@ from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
 
+from app.core.state import original_keys
+
 BEIJING = timezone(timedelta(hours=8))
 DATABASES = ("flowinvoice.db", "checkpoints.sqlite")
 
@@ -45,6 +47,10 @@ def verify(root: Path) -> dict:
                 for key, in db.execute("SELECT file_key FROM invoices WHERE file_key <> ''"):
                     if key not in originals:
                         raise ValueError("缺少票据原件")
+                # 业务：拒收票不入发票池，但在原单中仍须可下载。
+                for state, in db.execute("SELECT state_json FROM requests"):
+                    if not original_keys(json.loads(state)) <= originals:
+                        raise ValueError("缺少单据附件")
             else:
                 db.execute("SELECT 1 FROM checkpoints LIMIT 1")
     hashes = {}

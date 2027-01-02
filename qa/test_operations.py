@@ -72,8 +72,15 @@ def test_snapshot_wal_and_restore(tmp_path):
             assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
         db.executescript("""CREATE TABLE auth_sessions(revoked_at INTEGER);
             INSERT INTO auth_sessions VALUES(NULL);
-            CREATE TABLE invoices(file_key TEXT); INSERT INTO invoices VALUES('a');""")
+            CREATE TABLE invoices(file_key TEXT); INSERT INTO invoices VALUES('a');
+            CREATE TABLE requests(state_json TEXT);
+            INSERT INTO requests VALUES('{"rejected":[{"invoice_input":{"object_key":"b"}}]}');""")
         graph.executescript("CREATE TABLE checkpoints(id INTEGER); INSERT INTO checkpoints VALUES(7);")
+        # 业务：发票池完好也不能交付缺少拒收原件的快照。
+        with pytest.raises(ValueError, match="缺少单据附件"):
+            snapshot(source, vault)
+        assert not list(vault.glob("*/snapshot.json"))
+        (source / "objects/b").write_bytes(b"rejected")
         first = snapshot(source, vault)
         archived = vault / first["batch"]
         assert db.execute("SELECT revoked_at FROM auth_sessions").fetchone() == (None,)
@@ -84,6 +91,7 @@ def test_snapshot_wal_and_restore(tmp_path):
     restored = tmp_path / "independent"
     assert snapshot(archived, restored, True)["bytes"] == first["bytes"]
     assert (restored / "objects/a").read_bytes() == b"original"
+    assert (restored / "objects/b").read_bytes() == b"rejected"
     assert not (restored / "session.log").exists()
     with closing(sqlite3.connect(restored / "checkpoints.sqlite")) as graph:
         assert graph.execute("SELECT * FROM checkpoints").fetchall() == [(7,)]

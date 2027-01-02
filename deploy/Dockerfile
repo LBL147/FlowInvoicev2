@@ -19,7 +19,7 @@ COPY app/ app/
 RUN for name in 业务招待费 差旅演示补充条款 差旅费 票据管理 通用报销原则; do \
         test -s "app/policy/clauses/$name.md" || { echo "政策文件缺失或文件名乱码，请按 UTF-8 重新解压：$name.md" >&2; exit 1; }; \
     done
-COPY scripts/server.py scripts/seed_demo.py scripts/
+COPY scripts/server.py scripts/seed_demo.py scripts/init_admin.py scripts/backup.py scripts/
 COPY --from=ui /ui/dist/ web/
 USER flow
 EXPOSE 8000
