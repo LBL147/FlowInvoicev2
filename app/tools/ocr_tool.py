@@ -543,13 +543,8 @@ class PdfInvoiceParser:
         raise OcrFailedError("PDF 无可抽取文本（扫描件需安装图片识别组件 PaddleOCR）")
 
 
-# ================= L4：文本票面抽取（正则模板库 + 字段别名 + 金额鲁棒 + LLM 兜底） =================
-
 class TextInvoiceParser:
-    """L4：文本票据抽取——正则优先（快、免费、可离线）；正则失败 → LLM 强约束抽取兜底（docs/04 §3）"""
-
-    def __init__(self, llm_tool=None):
-        self._llm = llm_tool  # 可选：L4 LLM 兜底抽取（无 key 时为 None，纯正则）
+    """L4 文本仅在本地解析，缺字段沿用原有补正出口。"""
 
     def matches(self, raw: bytes) -> bool:
         # 作用：UTF-8 可解码 → 文本票面；否则（图片/扫描二进制）交给 L5
@@ -570,22 +565,7 @@ class TextInvoiceParser:
 
     def parse_text(self, text: str) -> dict:
         """对已解码文本抽字段（OFD/PDF/OCR 复用同一抽取逻辑）"""
-        try:
-            return {**self._parse_regex(text), "method": "regex"}
-        except OcrFailedError:
-            if self._llm is None:
-                raise
-            data = self._llm.extract_invoice_text(text)
-            if data is None:  # LLM 不可用 → 保留正则的具体报错（提示缺哪个字段）
-                raise
-            # LLM 兜底同样补齐扩展字段默认值，保证下游 add_invoice/契约一致
-            data["method"] = "llm"
-            data.setdefault("line_items", [])
-            data.setdefault("has_signature", False)
-            for k in _EXT_FIELD_ALIASES:
-                data.setdefault(k, None)
-            data["invoice_type"] = _classify_invoice_type(data.get("invoice_type", ""), data.get("title", ""))
-            return data
+        return {**self._parse_regex(text), "method": "regex"}
 
     def _parse_regex(self, text: str) -> dict:
         data: dict = {}
@@ -811,13 +791,13 @@ def review_fields(invoice: dict) -> dict[str, str]:
 class OcrTool:
     """发票票面识别：按票据形态分派到各解析层（docs/04 §3 统一入口，契约不变）"""
 
-    def __init__(self, parsers=None, llm_tool=None, image_ocr=None):
+    def __init__(self, parsers=None, image_ocr=None):
         # 作用：分派表（顺序 = 精确优先，后置兜底）；新票种在此注册
         self._parsers = parsers or [
             XmlInvoiceParser(),                    # L1 数电票 XML
             PdfInvoiceParser(image_ocr=image_ocr), # L3 PDF
             OfdInvoiceParser(),                    # L2 OFD
-            TextInvoiceParser(llm_tool=llm_tool),  # L4 文本票面
+            TextInvoiceParser(),  # L4 文本票面
             OcrImageParser(ocr_provider=image_ocr),# L5 图片/扫描 OCR（兜底）
         ]
 
@@ -838,7 +818,7 @@ class OcrTool:
         降级边界（A2，docs/04 §3 全链统一哲学——除 Xml 外各层内部都有自降级，唯独顶层分派以前没有）：
         形态命中后解析失败，只有一种情况允许继续尝试后续形态——
         Xml 的 matches 是宽嗅探（'<' 开头即命中），对「无发票结构化标记」的内容属形态误判
-        （HTML 收据/随机 XML/带标签头的文本票），此时放行给文本/OCR 兜底，让 L4 正则/LLM 救回；
+        （HTML 收据/随机 XML/带标签头的文本票），此时放行给文本/OCR 兜底，让 L4 正则 救回；
         而「含发票标记」的 XML（_looks_like_invoice_xml）确属发票但本层不识别/残缺 →
         保留具体报错（缺哪个字段一目了然，供人工修或扩展别名），**不降级**——否则真发票的
         报错会被 OCR 噪音淹没。PDF/OFD/文本/OCR 的 matches 是强嗅探，失败即终局报错。

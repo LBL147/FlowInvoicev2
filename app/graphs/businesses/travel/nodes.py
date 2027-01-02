@@ -90,7 +90,6 @@ def build_travel_nodes(container):
     policies = container.policies
     users = container.users
     policy_rag = container.policy_rag
-    llm_tool = container.llm_tool
 
     def process_batch(state: dict) -> dict:
         """#A 批处理节点：整批并行 识别/硬闸门/验真入池 → accepted[] + rejected[]（见 batch.py）"""
@@ -215,14 +214,10 @@ def build_travel_nodes(container):
 
         # 作用：RAG 检索制度条款作为合规判断的"依据"（非结构化制度文本，docs/03 §3）
         policy_basis = policy_rag.retrieve_basis(state)
-        # 作用：LLM 只做解释层——把确定性检查结果 + 条款讲成人话给报销人（不改判定，docs/03 §3）
-        first_inv = updated[0]["invoice_data"] if updated else {}
-        explanation = llm_tool.explain_compliance(aggregate, policy_basis, first_inv) if llm_tool else None
         return {
             "tickets": updated,
             "compliance_checks": aggregate,
             "policy_basis": policy_basis,
-            "compliance_explanation": explanation,
         }
 
     def collect_evidence(state: dict) -> dict:

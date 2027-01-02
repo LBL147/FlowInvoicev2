@@ -1,5 +1,5 @@
 # app/adapters/llm.py —— LLM 适配器（DeepSeek，OpenAI 兼容 Chat Completions）
-# 业务：LLM 只做"理解与表达"（识别/总结/分类/解释），不碰钱与真伪的判定（docs/03 §3 混合决策 + docs/04 识别≠验真）。
+# 业务：LLM 只做受限审核与助手表达，不碰钱与真伪的判定（docs/03 §3 混合决策 + docs/04 识别≠验真）。
 #       无 key / 网络失败 / 返回异常 → 抛 LlmUnavailableError，调用方降级确定性路径，主流程不被打断。
 #       可替换适配器：换 OpenAI/通义/Kimi 只改 base_url 与模型名（对应 docs/01 §6 依赖倒置）。
 import asyncio
@@ -39,6 +39,17 @@ def _extract_json(content: str) -> dict:
         except json.JSONDecodeError:
             pass
     raise LlmUnavailableError("模型输出无效")
+
+
+def strict_json(content: str):
+    """拒绝重复键，避免工具参数和结构化回复在解析时被覆盖。"""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError
+        return result
+
+    return json.loads(content, object_pairs_hook=unique)
 
 
 class ModelRun:
@@ -118,12 +129,11 @@ class LLMClient:
         except Exception:
             raise LlmUnavailableError("模型计量不可用") from None
 
-    @staticmethod
-    def _choice(response, stats):
-        """共享兼容接口的计量白名单。缺失 token 记为未知，不估算费用。"""
-        body = response.json()
-        if isinstance(body.get("model"), str) and re.fullmatch(r"deepseek-[\w.-]{1,64}", body["model"], re.I):
-            stats["returned_model"] = body["model"]
+    def _choice(self, response, stats):
+        """仅回显与服务端配置一致的型号，避免上游借元数据夹带文字。"""
+        body = strict_json(response.content)
+        if body.get("model") == self._model:
+            stats["returned_model"] = self._model
         usage = body.get("usage")
         if isinstance(usage, dict):
             for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
@@ -176,9 +186,9 @@ class LLMClient:
                 outcome = "output_limit"
                 raise LlmUnavailableError("模型输出超限")
             if channel == "assistant":
-                if choice.get("finish_reason") != "stop":
+                if choice.get("finish_reason") != "stop" or message.get("tool_calls") or message.get("function_call"):
                     raise ValueError
-                message = json.loads(message["content"])
+                message = strict_json(message["content"])
             elif channel == "completion" and not isinstance(message.get("content"), str):
                 raise ValueError
             outcome = "success"
@@ -189,12 +199,17 @@ class LLMClient:
         except (TimeoutError, httpx.TimeoutException):
             outcome = "timeout"
             raise LlmUnavailableError("模型超时") from None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, OSError):
             outcome = "network_error"
             raise LlmUnavailableError("网络不可用") from None
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
             outcome = "invalid"
             raise LlmUnavailableError("模型输出无效") from None
+        except LlmUnavailableError:
+            raise
+        except Exception:
+            # 作用：传输实现也可能抛出非 HTTP 异常。禁止把第三方错误正文带入日志或 API。
+            raise LlmUnavailableError("模型接口异常") from None
         finally:
             # 业务：已占额即使失败也不退款，写回异常保留 pending，不自动重发。
             if key:
@@ -232,8 +247,7 @@ class LLMClient:
     ) -> dict:
         """单次 Chat Completions 返回原生 assistant 消息（#32 函数调用循环用）
 
-        业务：工具调用的对话需要保留 assistant 的 tool_calls 原文与后续 tool 角色回填，
-              json_mode 与 response_format 不能和 tools 同时用（接口冲突）→ 不强制 JSON。
+        业务：消息仅供本地校验，下一轮由工具层重建允许的调用和回填。
         返回：assistant 消息 dict（`content` 可 None——模型要求调用工具时通常无正文；
               `tool_calls` 存在则含 OpenAI 规范 {id, type, function{name, arguments}}）。
         失败：一律抛 LlmUnavailableError（不抛原始异常，调用方只需处理这一种）

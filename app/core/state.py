@@ -38,9 +38,6 @@ class ReimbursementState(TypedDict, total=False):
     policy_basis: list              # 制度条款依据（RAG 检索，合规节点写）
     approval_chain: list            # 业务：按有效金额和提交时组织生成的实际审批人快照
     summary: str                    # Agent 审核总结（总结节点写）
-    # #32 函数调用留痕：agent 节点自主调用只读工具（search_policy/lookup_employee）的轨迹
-    #     [{tool, args, result}]——总结怎么来的可追溯；无 agent（离线降级/确定性模板）则不写此键
-    research_notes: list
 
     # —— 业务闭环（退回 / 作废）——
     return_reason: dict             # 退回/作废原因 {category, message, suggestion}

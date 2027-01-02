@@ -6,7 +6,7 @@ const questions = require("./fixtures/assistant.json");
 
 module.exports = async function verifyAssistant({
   page, directory, output, manifest, results, login, logout, employee, menu, button,
-  checkStatus, shot, passed, get, submit, selectAdvance, stage, restart, online, browser, base, password,
+  checkStatus, shot, passed, get, submit, selectAdvance, stage, restart, online, boundary, browser, base, password,
 }) {
   const endpoint = "/api/assistant/ask";
   const files = manifest.tickets.map(t => path.join(directory, "tickets", t.file));
@@ -33,7 +33,7 @@ module.exports = async function verifyAssistant({
   assert.deepEqual([main.total_amount, main.tickets.length, main.rejected.length, main.risk_report.review_count],
     [2000, 3, 1, 2]);
   assert.deepEqual(main.tickets.map(t => t.invoice_data.invoice_type), ["火车票", "机票", "酒店发票"]);
-  results.configuration = online ? "online" : "offline";
+  results.configuration = boundary ? "mock-boundary" : online ? "online" : "offline";
   results.questions = [];
   const url = "/api/requests/" + rid;
   const responseBox = drawer.locator(".assistant-response");
@@ -80,7 +80,6 @@ module.exports = async function verifyAssistant({
       calls: real ? usage.calls : 0, model: real ? usage.model : null, returned: real ? usage.returned_model : null,
       input: usage.prompt_tokens, output: usage.completion_tokens, tokens: usage.total_tokens, reason });
     row.diff = expected.filter(t => !body.answer.includes(t));
-    fs.writeFileSync(path.join(output, name + ".json"), JSON.stringify(row, null, 2) + "\n", { flag: "wx" });
     console.log(name, body.mode, reason ?? "-", ms, "ms", usage.total_tokens ?? 0);
     assert.deepEqual(row.diff, []);
     assert.deepEqual(actual, refs);
@@ -88,8 +87,13 @@ module.exports = async function verifyAssistant({
     assert.ok(Number.isFinite(Date.parse(body.as_of)));
     const local = id.startsWith("N");
     assert.equal(body.mode, online && !blocked && !local ? "llm" : "rules");
-    assert.equal(reason, blocked && !local ? "网络不可用" : null);
-    assert.equal(usage.calls ?? 0, Number(!local && (online || blocked)));
+    assert.equal(reason, local ? null : boundary ? "模型输出无效" : blocked ? "网络不可用" : null);
+    if (boundary) {
+      assert.ok(!JSON.stringify(body).includes("S17_PRIVATE_MARK"));
+      assert.ok(!(await page.locator("body").innerText()).includes("S17_PRIVATE_MARK"));
+      row.simulated_calls = usage.calls ?? 0;
+    }
+    assert.equal(usage.calls ?? 0, Number(!local && (online || blocked || boundary)));
     if (real) assert.ok(usage.total_tokens > 0 && usage.model === "deepseek-v4-flash");
     await answer.waitFor();
     assert.equal(await answer.textContent(), body.answer);
@@ -98,6 +102,7 @@ module.exports = async function verifyAssistant({
     if (reason) await responseBox.getByText("已切换为规则回答 · " + reason).waitFor();
     assert.equal(await responseBox.locator("dd").count(), body.facts.length);
     assert.deepEqual(await responseBox.locator("dd").allTextContents(), body.facts.map(f => f.value));
+    fs.writeFileSync(path.join(output, name + ".json"), JSON.stringify(row, null, 2) + "\n", { flag: "wx" });
     await safeShot(name);
     for (const [i, c] of body.citations.entries()) {
       stage(name + " 定位 " + i);

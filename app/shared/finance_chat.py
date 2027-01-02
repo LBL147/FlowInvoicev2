@@ -87,7 +87,9 @@ def resolve_turn(scope: str, question: str, month: str | None, turns: list[dict]
 def answer_turn(chat, turn, user, states, detail, policies, rag) -> Explanation:
     """历史与本次回答共用规则。比较两月时复用同一次读取的实时台账，金额全程使用 Decimal。"""
     if turn.get("notice"):
-        return Explanation("", [turn["notice"]])
+        reply = Explanation("")
+        reply.add(turn["notice"], "范围外")
+        return reply
     metric = turn["metric"]
     scope = chat["scope"]
     if scope == "request":
@@ -110,15 +112,15 @@ def answer_turn(chat, turn, user, states, detail, policies, rag) -> Explanation:
     reply = Explanation("公司月度已付金额" if scope == "company" else "个人月度已付金额")
     if len(months) == 1:
         reply.fact("paid", months[0] + " 已付", f"{amounts[0]:.2f} 元")
-        reply.parts.append(f"{months[0]} 已模拟付款 {amounts[0]:.2f} 元")
+        reply.add(f"{months[0]} 已模拟付款 {amounts[0]:.2f} 元", "月度已付", paid=f"{amounts[0]:.2f}")
         return reply
     earlier, later = months
     delta = amounts[1] - amounts[0]
     reply.fact("earlier_paid", earlier + " 已付", f"{amounts[0]:.2f} 元")
     reply.fact("later_paid", later + " 已付", f"{amounts[1]:.2f} 元")
     reply.fact("difference", "已付差额（后月减前月）", f"{delta:+.2f} 元")
-    reply.parts.append(f"{later} 已付 {amounts[1]:.2f} 元，{earlier} 已付 {amounts[0]:.2f} 元，"
-                       f"后月减前月相差 {delta:+.2f} 元")
+    reply.add(f"{later} 已付 {amounts[1]:.2f} 元，{earlier} 已付 {amounts[0]:.2f} 元，"
+              f"后月减前月相差 {delta:+.2f} 元", "月间差额", difference=f"{delta:.2f}")
     return reply
 
 
@@ -158,7 +160,10 @@ def company_report(states, user, month: str, metric: str) -> Explanation:
     # 业务：优先回答用户关注的指标，月报其余内容仍可对账。
     first = ("pending" if metric in ("approved", "in_review", "outstanding") else
              metric if metric in ("risk", "category") else "paid")
-    reply.parts = [lines.pop(first), *lines.values()]
+    amounts = {"paid": {"paid": f"{paid:.2f}", "change": f"{delta:.2f}"},
+               "pending": {"approved": metrics["approved"], "in_review": metrics["in_review"]}}
+    for key in sorted(lines, key=lambda k: k != first):
+        reply.add(lines[key], key, **amounts.get(key, {}))
     return reply
 
 
@@ -187,17 +192,18 @@ def scoped_report(states, user, month: str | None, metric: str, mine: bool) -> E
         if status != "paid":
             outstanding += amount
         reply.fact(status, title, f"{amount:.2f} 元")
-        reply.parts.append(f"{title} {count} 单，共 {amount:.2f} 元")
+        reply.add(f"{title} {count} 单，共 {amount:.2f} 元", label, amount=f"{amount:.2f}")
     if mine and metric == "outstanding":
-        reply.parts.insert(0, f"当前在审与待付合计 {outstanding:.2f} 元，最终以审批结果为准")
+        reply.add(f"当前在审与待付合计 {outstanding:.2f} 元，最终以审批结果为准", "未付合计", total=f"{outstanding:.2f}")
+        reply.lines.insert(0, reply.lines.pop())
     elif mine and metric == "approved":
-        reply.parts.insert(0, reply.parts.pop(1))
+        reply.lines.insert(0, reply.lines.pop(1))
     counts = Counter(i.get("rule_id") for s in rows if s["process_status"] == "in_review"
                      for i in (s.get("risk_report") or {}).get("items", [])
                      if i.get("action") in ("comment_required", "notice"))
     if counts or metric == "risk":
         risks = [f"{label} {counts[k]} 项" for k, label in RISK_NAMES.items() if counts[k]]
-        reply.parts.append("当前在审风险提示包括" + "、".join(risks) if risks else "当前在审单未记录可分析的风险项")
+        reply.add("当前在审风险提示包括" + "、".join(risks) if risks else "当前在审单未记录可分析的风险项", "在审风险" if risks else "无在审风险")
     return reply
 
 
@@ -211,7 +217,7 @@ def risk_analysis(detail, policies, rag) -> Explanation:
     rejected = detail.get("rejected") or []
     if rejected:
         duplicates = sum(t.get("category") == "duplicate_invoice" for t in rejected)
-        reply.parts.append(f"拒收 {len(rejected)} 张，其中 {duplicates} 张票号重复，拒收票不计入报销")
+        reply.add(f"拒收 {len(rejected)} 张，其中 {duplicates} 张票号重复，拒收票不计入报销", "拒收统计")
         for t in rejected:
             reply.cite("ticket", t.get("ticket_ref"), f"第 {t.get('upload_index')} 张 · 拒收")
     issues = [i for i in report.get("items", []) if i.get("action") in ("comment_required", "notice")]
@@ -221,17 +227,17 @@ def risk_analysis(detail, policies, rag) -> Explanation:
             evidence = explain(detail, code, None, policies, rag)
             if not evidence.topic:
                 reply.topic = ""
-            reply.parts.extend(evidence.parts)
+            reply.lines.extend(evidence.lines)
             reply.facts.extend(f for f in evidence.facts if f["field"] != "policy_version")
             for c in evidence.citations:
                 reply.cite(**c)
         elif code == "R01":
-            reply.parts.append("同日同商户存在相似报销，请核对交易明细，不据此认定违规")
+            reply.add("同日同商户存在相似报销，请核对交易明细，不据此认定违规", "R01")
         else:
-            reply.parts.append(f"另有 {len(group)} 项提示，请对照申报额与票面核实")
+            reply.add(f"另有 {len(group)} 项提示，请对照申报额与票面核实", "申报差异")
     if any(i["action"] == "comment_required" for i in issues):
-        reply.parts.append("超标项分别核对，不叠加扣款，特批需填写意见")
+        reply.add("超标项分别核对，不叠加扣款，特批需填写意见", "特批提示")
     if not reply.parts:
         reply.topic = ""
-        reply.parts.append("本单没有可用的异常记录，请查看原始审核结论")
+        reply.add("本单没有可用的异常记录，请查看原始审核结论", "无依据")
     return reply

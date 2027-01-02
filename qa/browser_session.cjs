@@ -36,6 +36,8 @@ if (rehearsal) assert.ok(!assistant && !process.argv.includes("--online") && pro
 const narrow = dashboard && process.argv.includes("--narrow");
 const wide = dashboard && process.argv.includes("--wide");
 const online = assistant && process.argv.includes("--online");
+const boundary = process.argv.includes("--boundary");
+if (boundary) assert.ok(assistant && !online && process.env.PYTHON_DOTENV_DISABLED === "1");
 const options = { env, windowsHide: true, stdio: "ignore" };
 const password = randomBytes(24).toString("hex");
 let step = "批次初始化";
@@ -57,7 +59,7 @@ async function verify(browser, directory, output, restart, adminPassword) {
   const viewport = narrow ? { width: 390, height: 844 } : wide ? { width: 1920, height: 1080 } : { width: 1366, height: 768 };
   let context = await browser.newContext({ viewport, hasTouch: narrow, locale: "zh-CN", reducedMotion: narrow ? "reduce" : "no-preference",
     ...(rehearsal ? { serviceWorkers: "block", recordVideo: { dir: output, size: viewport } } : {}) });
-  if (rehearsal || chat || messages || reports || settings) await context.route("**/*", route =>
+  if (boundary || rehearsal || chat || messages || reports || settings) await context.route("**/*", route =>
     new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   let page = await context.newPage();
   page.setDefaultTimeout(9000);
@@ -230,7 +232,7 @@ async function verify(browser, directory, output, restart, adminPassword) {
     const script = settings ? "./browser_settings.cjs" : messages ? "./browser_messages.cjs" : chat ? "./browser_chat.cjs" : dashboard ? "./browser_dashboard.cjs" : assistant ? "./browser_assistant.cjs"
       : process.argv.includes("--detail") ? "./browser_detail.cjs" : "./browser_workbench.cjs";
     await require(script)({
-      online, output, base, browser, password, show, reports,
+      online, boundary, output, base, browser, password, show, reports,
       closeResult, restart, adminPassword,
       page, context, directory, manifest, results, login, logout, employee, menu, text, button,
       checkStatus, shot, passed, get, submit, selectAdvance, stage: (name) => { step = name; },
@@ -926,7 +928,8 @@ async function main() {
     assert.equal(setup.status, 0);
   }
   const start = (blocked = false) => spawn(python, [
-    ...(blocked ? ["-m", "qa.assistant_disconnected"] : seed), "--serve", batch, "--port", "8000",
+    ...(boundary || blocked ? ["-m", "qa.assistant_disconnected"] : seed),
+    ...(boundary ? ["--boundary"] : []), "--serve", batch, "--port", "8000",
     ...(online && !blocked ? ["--assistant-online"] : []),
   ], chat && blocked ? { ...options, env: { ...env, FLOWINVOICE_LLM_DAILY_CALLS: "1" } } : options);
   let api = start();
@@ -953,7 +956,7 @@ async function main() {
     await ready(api, "http://127.0.0.1:8000/api/auth/me", 401);
     await ready(web, base + "/api/auth/me", 401);
     browser = await chromium.launch({ env, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
-      args: rehearsal || users || reports || chat || messages || settings ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
+      args: boundary || rehearsal || users || reports || chat || messages || settings ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"] : [] });
     if (audit && dashboard) await verify(browser, path.resolve(root, batch), output, restart);
     if (users) return await require("./browser_users.cjs")({
       browser, base, output, restart, adminPassword, organization, audit, password, delivery, upgrade, directory: path.resolve(root, batch),

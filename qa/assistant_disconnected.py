@@ -16,7 +16,19 @@ async def disconnected(*args, **kwargs):
 if __name__ == "__main__":
     import sys
 
+    boundary = "--boundary" in sys.argv
+    if boundary:
+        sys.argv.remove("--boundary")
+
+        async def invalid_reply(self, request):
+            """植入合成标记，模拟上游在元数据和正文中夹带未授权文本。"""
+            marker = "S17_PRIVATE_MARK"
+            assert marker.encode() not in request.content
+            message = {"content": '{"answer":"S17_PRIVATE_MARK","refs":[]}'}
+            return httpx.Response(200, json={"model": "deepseek-" + marker,
+                                             "choices": [{"message": message, "finish_reason": "stop"}]})
+
     sys.argv.append("--assistant-online")
     os.environ["DEEPSEEK_API_KEY"] = secrets.token_hex(16)
-    with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", disconnected):
+    with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", invalid_reply if boundary else disconnected):
         main()

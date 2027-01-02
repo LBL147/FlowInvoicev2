@@ -30,8 +30,6 @@ def _legacy_summary(state: dict) -> str:
         lines.append(f"政策依据 [{hit['clause_id']}]：{first_point}")
     if invoice.get("risk_flags"):
         lines.append(f"风险：{'；'.join(invoice['risk_flags'])}")
-    if state.get("compliance_explanation"):
-        lines.append(f"合规说明：{state['compliance_explanation']}")
     return "\n".join(lines)
 
 
@@ -74,6 +72,4 @@ def _aggregate_summary(state: dict, tickets: list[dict]) -> str:
     for hit in state.get("policy_basis", [])[:2]:
         first_point = next((ln for ln in hit["text"].splitlines()[1:] if ln.strip()), "")
         lines.append(f"政策依据 [{hit['clause_id']}]：{first_point}")
-    if state.get("compliance_explanation"):
-        lines.append(f"合规说明：{state['compliance_explanation']}")
     return "\n".join(lines)

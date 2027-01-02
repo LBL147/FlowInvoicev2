@@ -23,16 +23,10 @@ def build_router_graph(container):
 
     def classify(state: dict) -> dict:
         """分类路由节点：确定业务方向"""
-        # 业务：LLM 决策 + 规则兜底——方向合法直接走规则；方向缺失/不匹配时 LLM 从申报内容推断，
-        #       且结果必须回落注册表校验（防幻觉发明新业务类型），否则按未知业务退回
+        # 业务：仅按已注册的方向分发，申报事由和票据原文留在本地。
         direction = state["invoice_input"].get("direction", "")
         if direction in businesses:
             return {"business_type": direction}
-        llm = getattr(container, "llm_tool", None)
-        if llm is not None:
-            guess = llm.classify_direction(state, list(businesses))
-            if guess:
-                return {"business_type": guess}
         reason = {
             "category": "unknown_business",
             "message": f"无法识别业务类型（direction={direction}）",
@@ -49,13 +43,9 @@ def build_router_graph(container):
         return module.build_graph().invoke(state)
 
     def summarize(state: dict) -> dict:
-        """总结节点：生成 Agent 审核总结（供审核人员复核）
-
-        #32 函数调用实战：单票且 LLM 可用时模块走 agentic（LLM 绑定只读工具自主检索制度/组织，
-        轨迹回填 research_notes）；其余情形模块回落既有确定性/单次 LLM 总结，行为不变。
-        """
+        """仅写规则总结，禁止把调查消息带入人工审批状态。"""
         module = businesses[state["business_type"]]
-        return module.build_summary_agentic(state)
+        return {"summary": module.build_summary(state)}
 
     def notify_reviewer(state: dict) -> dict:
         """通知审核人员：发送 Agent 总结，进入人工复核"""

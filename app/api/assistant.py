@@ -39,7 +39,7 @@ async def ask(body: Ask, request: Request, user: CurrentUser):
         stats = {"calls": 0}
         result["usage"] = stats
         try:
-            answer = await tool.phrase_answer(reply.topic, reply.parts, refs, stats)
+            answer = await tool.phrase_answer(reply.topic, reply.lines, refs, stats)
         except LlmUnavailableError as exc:
             result["fallback_reason"] = str(exc)
         else:
@@ -158,7 +158,7 @@ async def analyze(body, request, scope, reply: Explanation):
         "todo": ["请在审批中心查看待办明细", "处理前请核对票据与制度依据"],
     }
     try:
-        answer = await tool.analyze_finance(reply.topic, reply.parts, actions[scope])
+        answer = await tool.analyze_finance(reply.topic, reply.lines, actions[scope])
     except LlmUnavailableError as exc:
         result["fallback_reason"] = str(exc)
     else:

@@ -9,13 +9,26 @@ from app.tools.policy_rag_tool import PolicyRagTool
 
 @dataclass
 class Explanation:
-    """将可外发的受控短句与仅在本机展示的事实、跳转键分开。"""
+    """将可外发的结构化字段与仅在本机展示的事实、跳转键分开。"""
 
     topic: str
-    parts: list[str] = field(default_factory=list)
+    lines: list[tuple[str, dict]] = field(default_factory=list)
     facts: list[dict] = field(default_factory=list)
     citations: list[dict] = field(default_factory=list)
     as_of: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
+
+    def add(self, text: str, kind: str, **amounts):
+        """业务：展示原句只在本地展开。模型按固定类别和必要金额排序，不读原句或引用正文。"""
+        fact = {"类别": kind}
+        for key, value in amounts.items():
+            if re.fullmatch(r"[+-]?[0-9]{1,14}\.[0-9]{2}", str(value)):
+                fact[key] = str(value)
+        self.lines.append((text, fact))
+
+    @property
+    def parts(self):
+        """本地表达与模型选择共用同一序号。"""
+        return [text for text, _ in self.lines]
 
     def fact(self, key, label, value):
         """金额从服务端以两位小数字符串交付。"""
@@ -34,7 +47,8 @@ class Explanation:
 
 def missing():
     """缺少本单证据时保留回查入口，不猜测历史制度。"""
-    reply = Explanation("", ["未找到本单对应依据，请回看单据并联系财务人工核对"])
+    reply = Explanation("")
+    reply.add("未找到本单对应依据，请回看单据并联系财务人工核对", "缺少依据")
     reply.cite("detail", "review", "回看单据")
     return reply
 
@@ -54,7 +68,7 @@ def get_request_facts(detail: dict, formula: bool) -> Explanation:
         refused = sum((to_money(t["amount"]) for t in rejected), to_money(0))
         reply.fact("rejected_amount", "拒收合计", f"{refused:.2f}")
         reply.fact("uploaded_total", "上传合计", f"{amount + refused:.2f}")
-        reply.parts.append(f"上传 {count} 张共 {amount + refused:.2f} 元")
+        reply.add(f"上传 {count} 张共 {amount + refused:.2f} 元", "上传合计", total=f"{amount + refused:.2f}")
     if formula:
         for t in accepted:
             reply.cite("ticket", t.get("ticket_ref"), f"第 {t.get('upload_index')} 张 · 入审")
@@ -62,10 +76,10 @@ def get_request_facts(detail: dict, formula: bool) -> Explanation:
         index = t.get("upload_index")
         reason = "票号重复" if t.get("category") == "duplicate_invoice" else "未通过校验"
         value = f"{to_money(t['amount']):.2f} 元" if t.get("amount") is not None else "金额未知"
-        reply.parts.append(f"第 {index} 张 {value} 因{reason}拒收" if index else f"{value} 因{reason}拒收")
+        reply.add(f"第 {index} 张 {value} 因{reason}拒收" if index else f"{value} 因{reason}拒收", reason + "拒收")
         reply.cite("ticket", t.get("ticket_ref"), f"第 {index} 张 · 拒收")
     equation = " + ".join(f"{to_money(v):.2f}" for v in values) + " = " if formula and values else ""
-    reply.parts.append(f"入审 {len(accepted)} 张合计 {equation}{amount:.2f} 元")
+    reply.add(f"入审 {len(accepted)} 张合计 {equation}{amount:.2f} 元", "入审合计", total=f"{amount:.2f}")
     if not reply.citations:
         reply.cite("detail", "review", "回看单据")
     return reply
@@ -89,22 +103,23 @@ def progress(detail: dict, policy: dict) -> Explanation:
         stage = "等待直属上级复核"
     else:
         return missing()
-    reply = Explanation("本单进度及原因", [stage])
+    reply = Explanation("本单进度及原因")
+    reply.add(stage, stage)
     reply.fact("stage", "当前进度", stage)
     reply.cite("detail", "timeline", "审批进度")
     if status == "paid":
-        reply.parts.append("模拟付款不代表银行到账")
+        reply.add("模拟付款不代表银行到账", "付款提示")
     if status == "approved":
-        reply.parts.append("尚未记录模拟付款")
+        reply.add("尚未记录模拟付款", "待付提示")
     if step == "leader_decision" and status == "in_review":
         if any(r.get("decision") == "approve" for r in detail.get("approval_records") or []):
-            reply.parts.append("直属上级已批准")
+            reply.add("直属上级已批准", "复核结果")
     if len(chain) == 2 and status == "in_review" and policy:
         rule = next((r for r in policy["approval_rules"] if r["chain"] == [n["role"] for n in chain]), None)
         amount = to_money(detail.get("total_amount"))
         if rule and "min_amount" in rule and amount >= to_money(rule["min_amount"]):
             limit = to_money(rule["min_amount"])
-            reply.parts.append(f"入审 {amount:.2f} 元达到两级审批门槛 {limit:.2f} 元，需总经理终审")
+            reply.add(f"入审 {amount:.2f} 元达到两级审批门槛 {limit:.2f} 元，需总经理终审", "终审门槛", limit=f"{limit:.2f}")
             reply.fact("approval_limit", "两级审批门槛", f"{limit:.2f}")
     return reply
 
@@ -152,24 +167,26 @@ def explain_check(detail: dict, rule: str, policy: dict, rag: PolicyRagTool) -> 
             reply.cite("ticket", ticket["ticket_ref"], label + " · " + group)
             if rule == "T01":
                 basis = "估算" if item.get("estimated") else ""
-                reply.parts.append(f"{label}住宿{basis}每晚 {observed} 元，演示上限 {limit} 元，超额 {item['difference']} 元")
+                reply.add(f"{label}住宿{basis}每晚 {observed} 元，演示上限 {limit} 元，超额 {item['difference']} 元",
+                          "T01", observed=observed, limit=limit, difference=item["difference"])
                 reply.fact("difference", label + "超额", item["difference"])
             else:
                 seats = policy["rail_seat_classes"]
                 if observed not in seats or limit not in seats:
                     return missing()
                 result = "符合标准" if item["passed"] else "超出标准"
-                reply.parts.append(f"{label}为{observed}，席别上限{limit}，{result}")
+                reply.add(f"{label}为{observed}，席别上限{limit}，{result}", "T02" + result)
             reply.fact("observed", label + group, observed)
             reply.fact("limit", label + "标准", limit)
         elif rule == "BUD01":
             if item["action"] == "not_applicable":
-                reply.parts.append("直接报销不检查申请预算")
+                reply.add("直接报销不检查申请预算", "预算不适用")
             else:
-                reply.parts.append(f"累计 {observed} 元，预算 {limit} 元，超额 {item['difference']} 元")
+                reply.add(f"累计 {observed} 元，预算 {limit} 元，超额 {item['difference']} 元",
+                          "BUD01", observed=observed, limit=limit, difference=item["difference"])
                 reply.fact("difference", "超预算", item["difference"])
         else:
-            reply.parts.append("同日同商户存在相似报销提示，仅建议核对")
+            reply.add("同日同商户存在相似报销提示，仅建议核对", "R01")
             if observed is not None:
                 reply.fact("similar_total", "匹配合计", observed)
             # 业务：相似报销仅在本地说明，关联引用不进入模型。
@@ -179,7 +196,7 @@ def explain_check(detail: dict, rule: str, policy: dict, rag: PolicyRagTool) -> 
         return missing()
     version = detail["policy_version"]
     reply.fact("policy_version", "制度版本", version)
-    reply.parts.append(f"依据 {version} 的{ref}")
+    reply.add(f"依据 {version} 的{ref}", rule + "依据")
     return reply
 
 
@@ -203,4 +220,6 @@ def explain(detail: dict, question: str, intent: str | None, policies, rag: Poli
         return get_request_facts(detail, bool(re.search("怎么算|算式|明细|构成", question)))
     if re.search("条款|依据|制度|补贴|标准", question):
         return missing()
-    return Explanation("", ["仅支持本单入审金额、进度、住宿、席别、预算及相似报销问题"])
+    reply = Explanation("")
+    reply.add("仅支持本单入审金额、进度、住宿、席别、预算及相似报销问题", "范围外")
+    return reply
