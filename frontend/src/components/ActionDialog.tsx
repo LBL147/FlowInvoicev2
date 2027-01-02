@@ -98,7 +98,7 @@ export function ActionDialog({ id, queue, finance, reload, close }: ActionProps)
       setPending("");
     }
   }
-  return <RequestModal detail={current} onClose={() => { if (!busy.current) close(); }}>
+  return <RequestModal detail={current} returnToRefresh={!!notice && !actionable} onClose={() => { if (!busy.current) close(); }}>
     <div className="decision">
       {error && <div role="alert" id="decision-error" className="decision-error">{error}</div>}
       {!actionable ? <div className="ticket-title">

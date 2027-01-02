@@ -1,6 +1,6 @@
 import { ReloadOutlined } from "@ant-design/icons";
 import { Alert, Button, Empty, Grid, Modal, Table } from "antd";
-import { useLayoutEffect, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { RequestDetail, RequestSummary } from "../api/types";
 import { Money } from "./Money";
 import { RequestDetailPanel, RequestHeader } from "./RequestDetailPanel";
@@ -62,13 +62,17 @@ export function RefreshButton({ onRefresh }: { onRefresh: () => void }) {
 }
 
 /** 详情正文可滚动，审批或付款操作由调用页按权限传入。 */
-export function RequestModal({ detail, onClose, children }: {
+export function RequestModal({ detail, onClose, children, returnToRefresh = false }: {
   detail: RequestDetail | null;
   onClose: () => void;
   children?: ReactNode;
+  returnToRefresh?: boolean;
 }) {
   // 作用：详情会随队列行直接卸载。优先回到原按钮，办结移出列表后回到刷新入口。
   const open = !!detail;
+  // 业务：审批或付款已成功时，慢请求可能尚未移除原待办，不能把焦点交给即将消失的行。
+  const completed = useRef(returnToRefresh);
+  useLayoutEffect(() => { completed.current = returnToRefresh; }, [returnToRefresh]);
   useLayoutEffect(() => {
     if (!open) return;
     const trigger = document.activeElement;
@@ -81,7 +85,8 @@ export function RequestModal({ detail, onClose, children }: {
       requestAnimationFrame(() => {
         if (document.activeElement !== document.body) return;
         const fallback = document.querySelector<HTMLElement>(".refresh button, .dashboard-filters > button");
-        (trigger instanceof HTMLElement && trigger.offsetWidth && trigger !== document.body ? trigger : fallback)?.focus();
+        const activeTrigger = trigger instanceof HTMLElement && trigger.offsetWidth && trigger !== document.body;
+        (activeTrigger && !completed.current ? trigger : fallback)?.focus();
       });
     };
   }, [open]);

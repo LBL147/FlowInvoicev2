@@ -307,9 +307,23 @@ module.exports = async function dashboard({
     await page.locator(".ant-modal textarea").fill("已核对住宿超标 150 元与预算超额 200 元，同意整单特批");
     await button("批准").click({ trial: true });
     await shot(label + "-comment");
-    const result = await (await checkStatus(mainPath() + "/decide", 200, () => activate(button("批准")))).json();
-    assert.deepEqual([result.current_step, result.decision.actor], [next, actor]);
-    await closeResult();
+    // 作用：暂缓队列回读，模拟公网审批已成功、旧行仍在的窗口，不改写业务响应。
+    let resume;
+    const gate = new Promise(resolve => { resume = resolve; });
+    const queue = "**/api/requests?approver_id=" + actor;
+    const delay = async route => { await gate; await route.fallback(); };
+    await page.route(queue, delay);
+    try {
+      const result = await (await checkStatus(mainPath() + "/decide", 200, () => activate(button("批准")))).json();
+      assert.deepEqual([result.current_step, result.decision.actor], [next, actor]);
+      await closeResult();
+      assert.ok(await open.isVisible());
+      await page.locator(".refresh button:focus").waitFor();
+    } finally {
+      resume();
+    }
+    await open.waitFor({ state: "hidden" });
+    await page.unroute(queue, delay);
     await page.locator(".refresh button:focus").waitFor();
     passed(actor + " 批注校验聚焦、批准后焦点回到队列");
     const final = actor === "4001";
